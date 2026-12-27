@@ -396,7 +396,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		var linkedCh *domain.Charger
 		var linkedTel *domain.ChargerTelemetry
 		for i := range chargers {
-			if chargers[i].ActiveVehicleID == v.ID || (len(chargers) == 1 && linkedCh == nil) {
+			if chargers[i].ActiveVehicleID == v.ID || (len(chargers) == 1 && chargers[i].ActiveVehicleID == "" && linkedCh == nil) {
 				linkedCh = &chargers[i]
 				t := chargerTels[chargers[i].ID]
 				linkedTel = &t
