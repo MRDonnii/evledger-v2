@@ -66,7 +66,7 @@ const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; targ
   rear_left: { pos: [-3.95, 1.86, 4.25], target: [-0.20, 0.58, 0.18] },
   front_right: { pos: [3.85, 1.82, -3.95], target: [0, 0.52, -0.04] },
   rear_right: { pos: [3.95, 1.86, 4.25], target: [0, 0.58, 0.12] },
-  top: { pos: [0.04, 5.75, 0.35], target: [-0.15, 0.42, 0.1] },
+  top: { pos: [0.0, 7.55, 0.24], target: [0.0, 0.4, 0.0] },
 };
 
 function fovForAspect(aspect: number): number {
@@ -293,6 +293,17 @@ function buildTeslaChargerRig(portWorld: THREE.Vector3) {
   const reflCable = new THREE.Mesh(new THREE.TubeGeometry(reflCurve, 32, 0.014, 8, false), reflCableMat);
   group.add(reflCable);
 
+  // Diskret fugleperspektiv-ladekabel (når kameraet kigger lodret oppefra som på Teslas Betjening-skærm)
+  const topCableCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(portWorld.x - 0.08, portWorld.y - 0.01, portWorld.z + 0.01),
+    new THREE.Vector3(portWorld.x - 0.2, portWorld.y - 0.06, portWorld.z + 0.03),
+    new THREE.Vector3(portWorld.x - 0.11, 0.45, portWorld.z + 0.48),
+    new THREE.Vector3(portWorld.x - 0.02, 0.12, portWorld.z + 1.05),
+  ]);
+  const topCableMesh = new THREE.Mesh(new THREE.TubeGeometry(topCableCurve, 28, 0.013, 10, false), cableMat);
+  topCableMesh.visible = false;
+  group.add(topCableMesh);
+
   // Kontakt-skygge under stolpen
   const postShadow = new THREE.Mesh(
     new THREE.CircleGeometry(0.32, 32),
@@ -302,7 +313,7 @@ function buildTeslaChargerRig(portWorld: THREE.Vector3) {
   postShadow.position.set(postX, 0.002, postZ);
   group.add(postShadow);
 
-  return { group, ledMat, cableMat };
+  return { group, standGroup, postShadow, cableMesh, reflCable, topCableMesh, ledMat, cableMat };
 }
 
 interface ClipBinding {
@@ -387,9 +398,9 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
     controls.dampingFactor = 0.07;
     controls.enablePan = false;
     controls.minDistance = 2.6;
-    controls.maxDistance = 8.8;
+    controls.maxDistance = 9.5;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
-    controls.minPolarAngle = 0.14;
+    controls.minPolarAngle = 0.005;
     controls.addEventListener("start", () => {
       camGoalRef.current.active = false;
     });
@@ -794,8 +805,14 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
 
       // Vis 3D-ladestander på stolpe + grønt ladekabel i ladeporten så snart bilen er tilsluttet lader!
       const showCable = s.isPlugged || s.isCharging;
+      const isTopCam = camera.position.y > 4.4;
       chargerRig.group.visible = showCable;
       if (showCable) {
+        chargerRig.standGroup.visible = !isTopCam;
+        chargerRig.postShadow.visible = !isTopCam;
+        chargerRig.cableMesh.visible = !isTopCam;
+        chargerRig.reflCable.visible = !isTopCam;
+        chargerRig.topCableMesh.visible = isTopCam;
         const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.2);
         chargerRig.cableMat.emissiveIntensity = s.isCharging ? 0.55 + 0.55 * pulse : 0.48;
         chargerRig.ledMat.color.setHex(0x22c55e);
@@ -811,9 +828,11 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
       }
 
       if (camGoalRef.current.active) {
-        camera.position.lerp(camGoalRef.current.pos, Math.min(1, dt * 4.8));
-        controls.target.lerp(camGoalRef.current.target, Math.min(1, dt * 4.8));
+        camera.position.lerp(camGoalRef.current.pos, Math.min(1, dt * 5.2));
+        controls.target.lerp(camGoalRef.current.target, Math.min(1, dt * 5.2));
         if (camera.position.distanceTo(camGoalRef.current.pos) < 0.03) {
+          camera.position.copy(camGoalRef.current.pos);
+          controls.target.copy(camGoalRef.current.target);
           camGoalRef.current.active = false;
         }
       }
