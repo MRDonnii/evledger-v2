@@ -734,8 +734,48 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 				}
 				v.LastAPISync = now.Format(time.RFC3339)
 				_ = e.db.SaveVehicle(*v)
-				_ = e.db.SaveVehicleTelemetry(res.Telemetry)
-				return &res.Telemetry
+
+				tel := res.Telemetry
+				// Bevar seneste kendte GPS, temperaturer, odometer og låsestatus fra DB hvis bilen sover efter opstart
+				if !res.Awake {
+					if prev, err := e.db.GetVehicleTelemetry(v.ID); err == nil && prev != nil {
+						if tel.Latitude == nil {
+							tel.Latitude = prev.Latitude
+						}
+						if tel.Longitude == nil {
+							tel.Longitude = prev.Longitude
+						}
+						if tel.IsHome == nil {
+							tel.IsHome = prev.IsHome
+						}
+						if tel.LocationName == "" {
+							tel.LocationName = prev.LocationName
+						}
+						if tel.InsideTempC == nil {
+							tel.InsideTempC = prev.InsideTempC
+						}
+						if tel.OutsideTempC == nil {
+							tel.OutsideTempC = prev.OutsideTempC
+						}
+						if tel.DriverTempC == nil {
+							tel.DriverTempC = prev.DriverTempC
+						}
+						if tel.OdometerKm == nil {
+							tel.OdometerKm = prev.OdometerKm
+						}
+						if tel.Locked == nil {
+							tel.Locked = prev.Locked
+						}
+						if tel.SentryMode == nil {
+							tel.SentryMode = prev.SentryMode
+						}
+						if tel.ChargeLimitSoc == nil {
+							tel.ChargeLimitSoc = prev.ChargeLimitSoc
+						}
+					}
+				}
+				_ = e.db.SaveVehicleTelemetry(tel)
+				return &tel
 			}
 		}
 	}
