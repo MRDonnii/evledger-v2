@@ -269,9 +269,30 @@ export interface AssistantSuggestion {
   lfp_tip?: string;
 }
 
+export interface ClimatePlan {
+  once_at?: string;
+  once_unix?: number;
+  weekly_enabled: boolean;
+  weekly_time: string;
+  weekly_days: number[];
+  temp_c: number;
+  lead_minutes: number;
+  stop_after_minutes: number;
+  min_battery_pct: number;
+  allow_away: boolean;
+  hold_battery: boolean;
+  defrost: boolean;
+  status_text?: string;
+  active_kind?: "once" | "weekly" | "";
+  active_goal_at?: string;
+  active_start_at?: string;
+  ha_synced: boolean;
+}
+
 export interface VehicleView {
   vehicle: Vehicle;
   telemetry?: VehicleTelemetry | null;
+  climate_plan?: ClimatePlan | null;
   activity: ActivityView;
   effective_target_soc: number;
   deadline?: string;
@@ -638,6 +659,12 @@ export const api = {
   },
   refreshMapChargers: () =>
     req<{ ok: boolean }>("/api/v2/map/chargers/refresh", { method: "POST" }),
+
+  updateClimatePlan: (vehicleId: string, patch: Record<string, unknown>) =>
+    req<{ ok: boolean; climate_plan: ClimatePlan }>(`/api/v2/vehicles/${encodeURIComponent(vehicleId)}/climate-plan`, {
+      method: "POST",
+      body: JSON.stringify(patch),
+    }),
 };
 
 export interface MapChargerStation {

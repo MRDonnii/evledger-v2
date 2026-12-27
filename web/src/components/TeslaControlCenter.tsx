@@ -37,7 +37,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { Vehicle, VehicleDetails, VehicleTelemetry } from "../api/client";
+import { api, type ClimatePlan, type Vehicle, type VehicleDetails, type VehicleTelemetry } from "../api/client";
 
 export type ControlCmdStatus = "idle" | "sending" | "ok" | "err";
 
@@ -66,6 +66,8 @@ interface Props {
   onRunCommand: (tileKey: string, cmd: string, okText: string, opts?: ControlRunOptions) => void;
   onWakeSync: () => void;
   onOpenLimitModal: () => void;
+  climatePlan?: ClimatePlan | null;
+  onClimatePlanSaved?: (msg: string) => void;
   onClose?: () => void;
 }
 
@@ -97,6 +99,8 @@ export function TeslaControlCenter({
   onRunCommand,
   onWakeSync,
   onOpenLimitModal,
+  climatePlan,
+  onClimatePlanSaved,
   onClose,
 }: Props) {
   const [expanded, setExpanded] = useState(true);
@@ -655,6 +659,14 @@ export function TeslaControlCenter({
                   </div>
                 </div>
               </div>
+
+              {/* Engangs-klimaplan (fx til dagen efter) — synkroniseret 2-vejs med Home Assistant */}
+              <ClimatePlanCard
+                vehicleId={vehicle.id}
+                defaultTemp={effDriverTemp}
+                plan={climatePlan}
+                onSaved={(msg) => onClimatePlanSaved?.(msg)}
+              />
             </div>
           )}
 
@@ -1581,5 +1593,433 @@ export function ProControlTile({
         />
       )}
     </button>
+  );
+}
+
+const WEEKDAY_PILLS: { iso: number; short: string; name: string }[] = [
+  { iso: 1, short: "M", name: "Mandag" },
+  { iso: 2, short: "T", name: "Tirsdag" },
+  { iso: 3, short: "O", name: "Onsdag" },
+  { iso: 4, short: "T", name: "Torsdag" },
+  { iso: 5, short: "F", name: "Fredag" },
+  { iso: 6, short: "L", name: "Lørdag" },
+  { iso: 7, short: "S", name: "Søndag" },
+];
+
+function toLocalDateTimeInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function defaultTomorrow07(): Date {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  d.setHours(7, 0, 0, 0);
+  return d;
+}
+
+function formatDanishClimateGoal(d: Date): string {
+  const now = new Date();
+  const todayStr = now.toDateString();
+  const tom = new Date(now);
+  tom.setDate(now.getDate() + 1);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === todayStr) return `i dag kl. ${hm}`;
+  if (d.toDateString() === tom.toDateString()) return `i morgen kl. ${hm}`;
+  return d.toLocaleDateString("da-DK", { weekday: "short", day: "numeric", month: "short" }) + ` kl. ${hm}`;
+}
+
+function ClimatePlanCard({
+  vehicleId,
+  defaultTemp,
+  plan,
+  onSaved,
+}: {
+  vehicleId: string;
+  defaultTemp: number;
+  plan?: ClimatePlan | null;
+  onSaved: (msg: string) => void;
+}) {
+  const activeOnceUnix = plan?.once_unix && plan.once_unix * 1000 > Date.now() ? plan.once_unix : 0;
+
+  const [onceInput, setOnceInput] = useState<string>(() =>
+    activeOnceUnix ? toLocalDateTimeInput(new Date(activeOnceUnix * 1000)) : toLocalDateTimeInput(defaultTomorrow07()),
+  );
+  const [tempC, setTempC] = useState<number>(plan?.temp_c ?? defaultTemp ?? 21);
+  const [leadMin, setLeadMin] = useState<number>(plan?.lead_minutes ?? 20);
+  const [stopAfterMin, setStopAfterMin] = useState<number>(plan?.stop_after_minutes ?? 15);
+  const [defrost, setDefrost] = useState<boolean>(Boolean(plan?.defrost));
+  const [allowAway, setAllowAway] = useState<boolean>(Boolean(plan?.allow_away));
+  const [holdBattery, setHoldBattery] = useState<boolean>(Boolean(plan?.hold_battery));
+
+  const [weeklyEnabled, setWeeklyEnabled] = useState<boolean>(Boolean(plan?.weekly_enabled));
+  const [weeklyTime, setWeeklyTime] = useState<string>((plan?.weekly_time || "07:00").slice(0, 5));
+  const [weeklyDays, setWeeklyDays] = useState<number[]>(plan?.weekly_days?.length ? plan.weekly_days : [1, 2, 3, 4, 5]);
+
+  const [busy, setBusy] = useState<string | null>(null);
+  const [localMsg, setLocalMsg] = useState<string>("");
+
+  useEffect(() => {
+    if (!plan) return;
+    if (plan.once_unix && plan.once_unix * 1000 > Date.now()) {
+      setOnceInput(toLocalDateTimeInput(new Date(plan.once_unix * 1000)));
+    }
+    if (plan.temp_c >= 15 && plan.temp_c <= 28) setTempC(plan.temp_c);
+    if (plan.lead_minutes >= 5) setLeadMin(plan.lead_minutes);
+    if (plan.stop_after_minutes >= 5) setStopAfterMin(plan.stop_after_minutes);
+    setDefrost(Boolean(plan.defrost));
+    setAllowAway(Boolean(plan.allow_away));
+    setHoldBattery(Boolean(plan.hold_battery));
+    setWeeklyEnabled(Boolean(plan.weekly_enabled));
+    if (plan.weekly_time) setWeeklyTime(plan.weekly_time.slice(0, 5));
+    if (plan.weekly_days?.length) setWeeklyDays(plan.weekly_days);
+  }, [
+    plan?.once_unix,
+    plan?.temp_c,
+    plan?.lead_minutes,
+    plan?.stop_after_minutes,
+    plan?.defrost,
+    plan?.allow_away,
+    plan?.hold_battery,
+    plan?.weekly_enabled,
+    plan?.weekly_time,
+  ]);
+
+  const applyPreset = (kind: "tom_0630" | "tom_0700" | "tom_0800" | "in_30m" | "in_60m") => {
+    const d = new Date();
+    if (kind === "in_30m") {
+      d.setMinutes(d.getMinutes() + 30, 0, 0);
+    } else if (kind === "in_60m") {
+      d.setMinutes(d.getMinutes() + 60, 0, 0);
+    } else {
+      d.setDate(d.getDate() + 1);
+      if (kind === "tom_0630") d.setHours(6, 30, 0, 0);
+      if (kind === "tom_0700") d.setHours(7, 0, 0, 0);
+      if (kind === "tom_0800") d.setHours(8, 0, 0, 0);
+    }
+    setOnceInput(toLocalDateTimeInput(d));
+  };
+
+  const saveOncePlan = async () => {
+    const parsed = new Date(onceInput);
+    if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() + 30_000) {
+      setLocalMsg("Vælg et tidspunkt i fremtiden");
+      return;
+    }
+    setBusy("save_once");
+    setLocalMsg("");
+    try {
+      const res = await api.updateClimatePlan(vehicleId, {
+        once_unix: Math.floor(parsed.getTime() / 1000),
+        temp_c: tempC,
+        lead_minutes: leadMin,
+        stop_after_minutes: stopAfterMin,
+        defrost,
+        allow_away: allowAway,
+        hold_battery: holdBattery,
+      });
+      const goalTxt = formatDanishClimateGoal(parsed);
+      const msg = res.climate_plan?.status_text || `Engangs-klimaplan sat til ${goalTxt}`;
+      setLocalMsg(msg);
+      onSaved(msg);
+    } catch (err) {
+      setLocalMsg(err instanceof Error ? err.message : "Kunne ikke gemme klimaplan");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const cancelOncePlan = async () => {
+    setBusy("cancel_once");
+    setLocalMsg("");
+    try {
+      await api.updateClimatePlan(vehicleId, { clear_once: true, once_unix: 0 });
+      const msg = "Engangs-klimaplan annulleret";
+      setLocalMsg(msg);
+      onSaved(msg);
+    } catch (err) {
+      setLocalMsg(err instanceof Error ? err.message : "Kunne ikke annullere klimaplan");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveWeeklyPlan = async (nextEnabled?: boolean) => {
+    const en = nextEnabled !== undefined ? nextEnabled : weeklyEnabled;
+    setBusy("save_weekly");
+    setLocalMsg("");
+    try {
+      await api.updateClimatePlan(vehicleId, {
+        weekly_enabled: en,
+        weekly_time: weeklyTime.length === 5 ? `${weeklyTime}:00` : weeklyTime,
+        weekly_days: weeklyDays,
+        temp_c: tempC,
+        lead_minutes: leadMin,
+        stop_after_minutes: stopAfterMin,
+        defrost,
+        allow_away: allowAway,
+        hold_battery: holdBattery,
+      });
+      setWeeklyEnabled(en);
+      const msg = en ? `Fast uge-forvarmning aktiv kl. ${weeklyTime}` : "Fast uge-forvarmning slået fra";
+      setLocalMsg(msg);
+      onSaved(msg);
+    } catch (err) {
+      setLocalMsg(err instanceof Error ? err.message : "Kunne ikke gemme ugeplan");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleDay = (iso: number) => {
+    setWeeklyDays((prev) =>
+      prev.includes(iso) ? (prev.length > 1 ? prev.filter((d) => d !== iso) : prev) : [...prev, iso].sort(),
+    );
+  };
+
+  return (
+    <div className="ev-subpanel p-3.5 space-y-3 border border-[var(--line)]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <div
+            className="w-8 h-8 rounded-xl flex items-center justify-center"
+            style={{
+              background: activeOnceUnix ? "var(--warn-soft)" : "var(--surface)",
+              color: activeOnceUnix ? "var(--warn)" : "var(--drive)",
+            }}
+          >
+            <Flame className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="text-xs font-semibold flex items-center gap-2">
+              <span>Engangs-klimaplan (Klar kl.)</span>
+              {plan?.ha_synced && (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[var(--charge-soft)] text-[var(--charge)]">
+                  HA-synk
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-[var(--ink-muted)]">
+              Forvarm kabinen til et bestemt tidspunkt (fx i morgen tidlig) — synkroniseret 2-vejs med Home Assistant
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Aktiv engangs-klimaplan banner */}
+      {activeOnceUnix > 0 && (
+        <div className="p-3 rounded-xl bg-[var(--warn-soft)] border border-[var(--warn)]/40 flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="text-xs font-bold text-[var(--warn)]">
+              Aktiv engangs-plan: Klar {formatDanishClimateGoal(new Date(activeOnceUnix * 1000))} ({tempC.toFixed(1).replace(".", ",")}°C)
+            </div>
+            <div className="text-[11px] text-[var(--ink-muted)]">
+              Starter forvarmning {leadMin} min før · stopper automatisk {stopAfterMin} min efter, hvis ingen kører
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={cancelOncePlan}
+            className="ev-press px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--warn)]/40 text-xs font-semibold text-[var(--warn)] inline-flex items-center gap-1.5"
+          >
+            {busy === "cancel_once" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <X className="w-3.5 h-3.5" />}
+            <span>Annullér</span>
+          </button>
+        </div>
+      )}
+
+      {/* Hurtigvalg til engangs-tidspunkt */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(
+          [
+            { id: "tom_0630", label: "I morgen 06:30" },
+            { id: "tom_0700", label: "I morgen 07:00" },
+            { id: "tom_0800", label: "I morgen 08:00" },
+            { id: "in_30m", label: "Om 30 min" },
+            { id: "in_60m", label: "Om 1 time" },
+          ] as const
+        ).map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            onClick={() => applyPreset(p.id)}
+            className="ev-press px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[var(--surface)] border border-[var(--line)] text-[var(--ink-muted)] hover:text-[var(--ink)]"
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tidspunkt + Temperatur + Forvarmning & Auto-stop */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+        <div className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] space-y-1">
+          <label className="block text-[11px] font-semibold text-[var(--ink-muted)]">Klar på tidspunkt</label>
+          <input
+            type="datetime-local"
+            value={onceInput}
+            onChange={(e) => setOnceInput(e.target.value)}
+            className="w-full px-2.5 py-1.5 rounded-lg bg-transparent border border-[var(--line)] text-xs font-semibold tabular"
+          />
+        </div>
+
+        <div className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-[var(--ink-muted)]">Måltemperatur</span>
+            <span className="font-bold tabular text-[var(--warn)]">{tempC.toFixed(1).replace(".", ",")}°C</span>
+          </div>
+          <input
+            type="range"
+            min={16}
+            max={28}
+            step={0.5}
+            value={tempC}
+            onChange={(e) => setTempC(Number(e.target.value))}
+            className="w-full accent-[var(--warn)]"
+          />
+        </div>
+
+        <div className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">Start før</label>
+            <select
+              value={leadMin}
+              onChange={(e) => setLeadMin(Number(e.target.value))}
+              className="w-full px-2 py-1.5 rounded-lg bg-transparent border border-[var(--line)] text-xs font-semibold"
+            >
+              {[10, 15, 20, 30, 45].map((m) => (
+                <option key={m} value={m} className="bg-[#0e1520] text-white">
+                  {m} min før
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">Stop efter</label>
+            <select
+              value={stopAfterMin}
+              onChange={(e) => setStopAfterMin(Number(e.target.value))}
+              className="w-full px-2 py-1.5 rounded-lg bg-transparent border border-[var(--line)] text-xs font-semibold"
+            >
+              {[10, 15, 20, 30].map((m) => (
+                <option key={m} value={m} className="bg-[#0e1520] text-white">
+                  {m} min
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Tilvalg + Gem engangs-klimaplan */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setDefrost((v) => !v)}
+            className={`ev-press px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              defrost
+                ? "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn)]/50"
+                : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
+            }`}
+          >
+            Max Afrimning
+          </button>
+          <button
+            type="button"
+            onClick={() => setAllowAway((v) => !v)}
+            className={`ev-press px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              allowAway
+                ? "bg-[var(--drive-soft)] text-[var(--drive)] border-[var(--drive)]/50"
+                : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
+            }`}
+          >
+            Tillad også ude
+          </button>
+          <button
+            type="button"
+            onClick={() => setHoldBattery((v) => !v)}
+            className={`ev-press px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              holdBattery
+                ? "bg-[var(--charge-soft)] text-[var(--charge)] border-[var(--charge)]/50"
+                : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
+            }`}
+          >
+            Hold batteri via lader
+          </button>
+        </div>
+
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={saveOncePlan}
+          className="ev-press px-4 py-2 rounded-xl bg-[var(--warn)] text-[#090e16] text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm"
+        >
+          {busy === "save_once" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+          <span>{activeOnceUnix ? "Opdatér engangs-klimaplan" : "Aktivér engangs-klimaplan"}</span>
+        </button>
+      </div>
+
+      {/* Fast uge-forvarmning (kompakt række, synkroniseret med HA ugeplan) */}
+      <div className="pt-2.5 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => saveWeeklyPlan(!weeklyEnabled)}
+            className={`ev-press px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1.5 ${
+              weeklyEnabled
+                ? "bg-[var(--charge-soft)] text-[var(--charge)] border-[var(--charge)]/50"
+                : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
+            }`}
+          >
+            <Power className="w-3 h-3" />
+            <span>Fast ugeplan: {weeklyEnabled ? "Aktiv" : "Fra"}</span>
+          </button>
+          <input
+            type="time"
+            value={weeklyTime}
+            onChange={(e) => setWeeklyTime(e.target.value)}
+            className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs font-semibold tabular"
+          />
+          <div className="flex items-center gap-1">
+            {WEEKDAY_PILLS.map((d) => {
+              const on = weeklyDays.includes(d.iso);
+              return (
+                <button
+                  key={d.iso}
+                  type="button"
+                  title={d.name}
+                  onClick={() => toggleDay(d.iso)}
+                  className={`ev-press w-6 h-6 rounded-md text-[10px] font-bold border ${
+                    on
+                      ? "bg-[var(--drive)] text-white border-transparent"
+                      : "bg-[var(--surface)] text-[var(--ink-faint)] border-[var(--line)]"
+                  }`}
+                >
+                  {d.short}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() => saveWeeklyPlan()}
+          className="ev-press px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-[11px] font-semibold text-[var(--ink)] inline-flex items-center gap-1"
+        >
+          {busy === "save_weekly" ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+          <span>Gem ugeplan</span>
+        </button>
+      </div>
+
+      {(localMsg || plan?.status_text) && (
+        <div className="text-[11px] text-[var(--ink-muted)] flex items-center justify-between gap-2 pt-0.5">
+          <span>{localMsg || plan?.status_text}</span>
+        </div>
+      )}
+    </div>
   );
 }

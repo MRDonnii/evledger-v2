@@ -396,10 +396,35 @@ type CheckFinding struct {
 	CanFix   bool   `json:"can_fix"`
 }
 
+// ClimatePlan beskriver bilens engangs- og uge-klimaplan (forvarmning/afkøling før afgang,
+// synkroniseret 2-vejs med Home Assistant input_*.*_klar_kl_* og udført direkte via EV Ledger).
+type ClimatePlan struct {
+	OnceAt        string  `json:"once_at,omitempty"`
+	OnceUnix      int64   `json:"once_unix,omitempty"`
+	WeeklyEnabled bool    `json:"weekly_enabled"`
+	WeeklyTime    string  `json:"weekly_time"`
+	WeeklyDays    []int   `json:"weekly_days"`
+	TempC         float64 `json:"temp_c"`
+	LeadMinutes   int     `json:"lead_minutes"`
+	StopAfterMin  int     `json:"stop_after_minutes"`
+	MinBatteryPct int     `json:"min_battery_pct"`
+	AllowAway     bool    `json:"allow_away"`
+	HoldBattery   bool    `json:"hold_battery"`
+	Defrost       bool    `json:"defrost"`
+	StatusText    string  `json:"status_text,omitempty"`
+	ActiveKind    string  `json:"active_kind,omitempty"` // "once" | "weekly" | ""
+	ActiveGoalAt  string  `json:"active_goal_at,omitempty"`
+	ActiveStartAt string  `json:"active_start_at,omitempty"`
+	HASynced      bool    `json:"ha_synced"`
+	LastGoalUnix  int64   `json:"last_goal_unix,omitempty"`
+	StopAtUnix    int64   `json:"stop_at_unix,omitempty"`
+}
+
 // VehicleView samler bil + telemetri + plan + server-beregnet aktivitet + graf i én skarp kontrakt.
 type VehicleView struct {
 	Vehicle           Vehicle              `json:"vehicle"`
 	Telemetry         *VehicleTelemetry    `json:"telemetry,omitempty"`
+	ClimatePlan       *ClimatePlan         `json:"climate_plan,omitempty"`
 	Activity          ActivityView         `json:"activity"`
 	EffectiveTarget   float64              `json:"effective_target_soc"`
 	Deadline          string               `json:"deadline,omitempty"`

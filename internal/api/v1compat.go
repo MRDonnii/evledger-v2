@@ -47,6 +47,9 @@ func (s *Server) registerV1Compat(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/vehicles/{id}/command", s.requireWriter(s.handleVehicleCommand))
 	mux.HandleFunc("POST /api/vehicles/{id}/sync", s.requireWriter(s.handleV1VehicleSync))
 	mux.HandleFunc("POST /api/vehicles/{id}/cheap-fill", s.requireWriter(s.handleV1CheapFill))
+	mux.HandleFunc("GET /api/vehicles/{id}/climate-plan", s.requireAuth(s.handleGetClimatePlan))
+	mux.HandleFunc("POST /api/vehicles/{id}/climate-plan", s.requireWriter(s.handleUpdateClimatePlan))
+	mux.HandleFunc("PATCH /api/vehicles/{id}/climate-plan", s.requireWriter(s.handleUpdateClimatePlan))
 
 	mux.HandleFunc("GET /api/chargers", s.requireAuth(s.handleListChargers))
 	mux.HandleFunc("POST /api/chargers", s.requireAdmin(s.handleCreateCharger))
@@ -233,6 +236,7 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"default_image_url":    v.ImageURL,
 			"supports_commands":    v.SupportsCommands,
 			"telemetry":            vv.Telemetry,
+			"climate_plan":         vv.ClimatePlan,
 			"active_trip_route":    [][]float64{},
 			"deadline":             vv.Deadline,
 			"one_time_active":      v.OneTimeDeadline != "",
@@ -619,4 +623,32 @@ func (s *Server) handleV1ZaptecCommand(w http.ResponseWriter, r *http.Request, u
 func (s *Server) handleV1FixCheck(w http.ResponseWriter, _ *http.Request, _ *domain.User) {
 	s.eng.TriggerTick()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGetClimatePlan(w http.ResponseWriter, r *http.Request, _ *domain.User) {
+	id := r.PathValue("id")
+	cp, err := s.eng.GetClimatePlan(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cp)
+}
+
+func (s *Server) handleUpdateClimatePlan(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	id := r.PathValue("id")
+	var patch map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		writeError(w, http.StatusBadRequest, "Ugyldig JSON")
+		return
+	}
+	cp, err := s.eng.UpdateClimatePlan(r.Context(), id, patch, u.Username)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"climate_plan": cp,
+	})
 }

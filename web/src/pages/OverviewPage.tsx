@@ -727,6 +727,11 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           onRunCommand={(tileKey, cmd, okText, opts) => void runCommand(tileKey, cmd, okText, opts)}
           onWakeSync={() => void runWakeSync()}
           onOpenLimitModal={() => setLimitOpen(true)}
+          climatePlan={view.climate_plan}
+          onClimatePlanSaved={(msg) => {
+            onToast(msg);
+            onRefresh();
+          }}
           onClose={() => setMoreControlsOpen(false)}
         />
       )}

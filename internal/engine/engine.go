@@ -16,7 +16,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.18"
+const AppVersion = "2.0.0-beta.19"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -619,9 +619,11 @@ func (e *Engine) Tick(ctx context.Context) {
 		if plan.Blocks == nil {
 			plan.Blocks = []domain.PlanBlock{}
 		}
+		climatePlan := e.evalAndSyncClimatePlan(ctx, nowLocal, v, tel, dryRun)
 		vehViews = append(vehViews, domain.VehicleView{
 			Vehicle:          v,
 			Telemetry:        tel,
+			ClimatePlan:      climatePlan,
 			Activity:         activity,
 			EffectiveTarget:  effTarget,
 			Deadline:         deadline.Format(time.RFC3339),
