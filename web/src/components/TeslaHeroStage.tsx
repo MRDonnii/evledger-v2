@@ -433,11 +433,17 @@ export function TeslaHeroStage({
               aria-hidden="true"
             >
               <defs>
-                <radialGradient id="evHeatGlow3D" cx="50%" cy="46%" r="48%">
-                  <stop offset="0%" stopColor={climateColor} stopOpacity="0.46" />
+                <radialGradient id="evHeatGlow3D" cx="50%" cy="46%" r="50%">
+                  <stop offset="0%" stopColor={climateColor} stopOpacity="0.48" />
                   <stop offset="55%" stopColor={climateColor} stopOpacity="0.16" />
                   <stop offset="100%" stopColor={climateColor} stopOpacity="0" />
                 </radialGradient>
+                <linearGradient id="evHeatWaveStroke" x1="0%" y1="100%" x2="0%" y2="0%">
+                  <stop offset="0%" stopColor={climateColor} stopOpacity="0" />
+                  <stop offset="28%" stopColor={climateColor} stopOpacity="0.88" />
+                  <stop offset="72%" stopColor={eff.defrostOn ? "#fef08a" : climateColor} stopOpacity="0.72" />
+                  <stop offset="100%" stopColor={climateColor} stopOpacity="0" />
+                </linearGradient>
                 <radialGradient id="evBeam3D" cx="50%" cy="50%" r="50%">
                   <stop offset="0%" stopColor="#fef08a" stopOpacity="0.95" />
                   <stop offset="45%" stopColor="#fde047" stopOpacity="0.4" />
@@ -449,46 +455,54 @@ export function TeslaHeroStage({
                   <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
                 </radialGradient>
                 <filter id="evSoftBlur" x="-30%" y="-30%" width="160%" height="160%">
-                  <feGaussianBlur stdDeviation="4" />
+                  <feGaussianBlur stdDeviation="4.5" />
                 </filter>
               </defs>
 
-              {/* 1. OPVARMNING / NEDKØLING / AFRIMNING — varme- eller kuldebølger over kabinen */}
+              {/* 1. OPVARMNING / NEDKØLING / AFRIMNING — bløde, organiske varme- eller kuldebølger over kabinen */}
               {eff.climateOn && (
                 <g>
                   <ellipse
                     cx={useChargingPhoto ? 225 : 215}
-                    cy={useChargingPhoto ? 74 : 78}
-                    rx="115"
-                    ry="54"
+                    cy={useChargingPhoto ? 76 : 80}
+                    rx="118"
+                    ry="52"
                     fill="url(#evHeatGlow3D)"
                     className="ev-anim-breathe"
                   />
                   {[0, 1, 2, 3, 4].map((i) => {
-                    const x = (useChargingPhoto ? 148 : 138) + i * 36;
+                    const x = (useChargingPhoto ? 156 : 146) + i * 33;
                     return (
-                      <path
-                        key={i}
-                        d={`M ${x} 118 Q ${x - 9} 92 ${x + 5} 68 T ${x - 2} 28`}
-                        fill="none"
-                        stroke={climateColor}
-                        strokeWidth={eff.defrostOn ? 3.2 : 2.3}
-                        strokeLinecap="round"
-                        className="ev-anim-heat-rise"
-                        style={{ animationDelay: `${i * 0.38}s` }}
-                      />
+                      <g key={i} className="ev-anim-heat-rise" style={{ animationDelay: `${i * 0.42}s` }}>
+                        <path
+                          d={`M ${x} 118 Q ${x - 8} 94 ${x + 5} 70 T ${x - 2} 30`}
+                          fill="none"
+                          stroke={climateColor}
+                          strokeWidth={eff.defrostOn ? 7 : 5}
+                          strokeLinecap="round"
+                          opacity="0.22"
+                          filter="url(#evSoftBlur)"
+                        />
+                        <path
+                          d={`M ${x} 118 Q ${x - 8} 94 ${x + 5} 70 T ${x - 2} 30`}
+                          fill="none"
+                          stroke="url(#evHeatWaveStroke)"
+                          strokeWidth={eff.defrostOn ? 2.6 : 2.0}
+                          strokeLinecap="round"
+                        />
+                      </g>
                     );
                   })}
                   {eff.defrostOn && (
-                    <g opacity="0.88">
+                    <g opacity="0.72">
                       {[0, 1, 2].map((r) => (
                         <path
                           key={r}
-                          d={`M ${useChargingPhoto ? 132 : 124} ${72 + r * 10} Q ${useChargingPhoto ? 185 : 176} ${60 + r * 10} ${useChargingPhoto ? 240 : 230} ${74 + r * 10}`}
+                          d={`M ${useChargingPhoto ? 136 : 128} ${72 + r * 10} Q ${useChargingPhoto ? 186 : 178} ${61 + r * 10} ${useChargingPhoto ? 236 : 228} ${74 + r * 10}`}
                           fill="none"
-                          stroke="#fb923c"
-                          strokeWidth="1.6"
-                          strokeDasharray="6 5"
+                          stroke="#fdba74"
+                          strokeWidth="1.4"
+                          strokeDasharray="6 6"
                           className="ev-anim-airflow"
                         />
                       ))}
@@ -698,33 +712,35 @@ export function TeslaHeroStage({
         </div>
       ) : (
         /* === VISNING B: INTERAKTIV TOP-DOWN X-RAY TESLA MODEL 3 (Fuld animation af alle døre, frunk, bagagerum, klima, sæder, TPMS) === */
-        <div className="relative px-3 py-4 flex flex-col items-center justify-center overflow-hidden">
+        <div className="relative px-2 sm:px-3 py-4 flex flex-col items-center justify-center overflow-hidden">
           <div
             className="absolute inset-x-10 top-10 bottom-10 rounded-full blur-3xl pointer-events-none transition-colors duration-700"
             style={{ background: auraColor, opacity: eff.climateOn || eff.isCharging || anyOpening ? 0.2 : 0.1 }}
           />
 
-          {/* Top-visning grid: Venstre TPMS/info — Interaktiv SVG Tesla — Højre TPMS/info */}
-          <div className="relative z-10 w-full max-w-[560px] grid grid-cols-[minmax(76px,1fr)_minmax(190px,240px)_minmax(76px,1fr)] items-center gap-1 sm:gap-3">
-            {/* Venstre kolonne: TPMS Venstre For + Venstre Bag + Ladeport-knap */}
-            <div className="flex flex-col justify-between h-full py-6 gap-6 items-end text-right">
+          {/* Top-visning grid: Responsiv på både iPhone 390px og bred desktop uden afklipning */}
+          <div className="relative z-10 w-full max-w-[560px] grid grid-cols-[minmax(0,1fr)_minmax(146px,205px)_minmax(0,1fr)] sm:grid-cols-[minmax(96px,1fr)_minmax(210px,240px)_minmax(96px,1fr)] items-center gap-1 sm:gap-3">
+            {/* Venstre kolonne: TPMS Venstre For + Venstre Bag */}
+            <div className="flex flex-col justify-between h-full py-5 sm:py-6 gap-4 sm:gap-6 items-end text-right min-w-0">
               <TpmsTag
-                pos="Venstre for"
+                pos="V. for"
+                fullPos="Venstre for"
                 val={details.tpms_fl}
                 warn={details.tpms_warn_fl}
                 align="right"
               />
               {eff.doorFL || eff.doorRL ? (
-                <div className="px-2 py-1 rounded-lg bg-[var(--warn-soft)] border border-[var(--warn)]/40 text-[10px] font-semibold text-[var(--warn)]">
+                <div className="px-1.5 sm:px-2 py-1 rounded-lg bg-[var(--warn-soft)] border border-[var(--warn)]/40 text-[9px] sm:text-[10px] font-semibold text-[var(--warn)] leading-tight max-w-full">
                   {[eff.doorFL && "Førerdør åben", eff.doorRL && "Bagdør V åben"].filter(Boolean).join(" · ")}
                 </div>
               ) : (
-                <div className="text-[10px] text-[var(--ink-faint)]">
+                <div className="text-[9px] sm:text-[10px] text-[var(--ink-faint)] leading-tight">
                   {eff.winFL || eff.winRL ? "Vindue V åbent" : "Venstre lukket"}
                 </div>
               )}
               <TpmsTag
-                pos="Venstre bag"
+                pos="V. bag"
+                fullPos="Venstre bag"
                 val={details.tpms_rl}
                 warn={details.tpms_warn_rl}
                 align="right"
@@ -732,7 +748,7 @@ export function TeslaHeroStage({
             </div>
 
             {/* Midterkolonne: Ultra-detaljeret, fuldt animeret SVG Tesla Model 3 ovenfra */}
-            <div className="relative flex flex-col items-center">
+            <div className="relative flex flex-col items-center min-w-0">
               {/* Klikbar Frunk-chip øverst */}
               <button
                 type="button"
@@ -753,12 +769,12 @@ export function TeslaHeroStage({
                       : "bg-[var(--surface)]/80 text-[var(--ink-muted)] border-[var(--line)] hover:text-[var(--ink)]"
                 }`}
               >
-                {armedKey === "stage_frunk" ? "Tryk igen: Åbn Frunk" : eff.frunkOpen ? "Frunk åben" : "Frunk"}
+                {armedKey === "stage_frunk" ? "Tryk igen: Frunk" : eff.frunkOpen ? "Frunk åben" : "Frunk"}
               </button>
 
               <svg
                 viewBox="0 0 280 390"
-                className="w-full max-w-[240px] h-auto select-none overflow-visible"
+                className="w-full max-w-[195px] sm:max-w-[240px] h-auto select-none overflow-visible"
                 role="img"
                 aria-label={`${vehicle.name} interaktiv biloversigt`}
               >
@@ -1274,7 +1290,7 @@ export function TeslaHeroStage({
                   )}
                 </g>
 
-                {/* LÅS-KNAP I MIDTEN AF TAGET */}
+                {/* LÅS-KNAP I MIDTEN AF TAGET (rent vektor-ikon, ens på iOS/Android/Desktop) */}
                 <g
                   className={vehicle.supports_commands ? "cursor-pointer" : ""}
                   onClick={() =>
@@ -1291,13 +1307,21 @@ export function TeslaHeroStage({
                     cy="214"
                     r="13"
                     fill="#0f172a"
-                    fillOpacity="0.88"
+                    fillOpacity="0.92"
                     stroke={armedKey === "stage_lock" ? "#f59e0b" : eff.locked ? "#10b981" : "#f59e0b"}
                     strokeWidth="1.8"
                   />
-                  <text x="140" y="218" textAnchor="middle" fontSize="11" fill={eff.locked ? "#34d399" : "#fbbf24"}>
-                    {eff.locked ? "🔒" : "🔓"}
-                  </text>
+                  {eff.locked ? (
+                    <g stroke="#34d399" strokeWidth="1.7" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="135" y="213" width="10" height="7.5" rx="1.8" />
+                      <path d="M 137 213 V 210 A 3 3 0 0 1 143 210 V 213" />
+                    </g>
+                  ) : (
+                    <g stroke="#fbbf24" strokeWidth="1.7" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="135" y="213" width="10" height="7.5" rx="1.8" />
+                      <path d="M 137 213 V 210 A 3 3 0 0 1 143 208.5" />
+                    </g>
+                  )}
                 </g>
               </svg>
 
@@ -1312,35 +1336,37 @@ export function TeslaHeroStage({
                     okText: eff.trunkOpen ? "Bagagerum lukkes" : "Bagagerum åbnet",
                   })
                 }
-                className={`ev-press mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
+                className={`ev-press mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold border transition-colors text-center ${
                   eff.trunkOpen
                     ? "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn)]/50"
                     : "bg-[var(--surface)]/80 text-[var(--ink-muted)] border-[var(--line)] hover:text-[var(--ink)]"
                 }`}
               >
-                {eff.trunkOpen ? "Bagagerum åbent · Tryk for at lukke" : "Bagagerum"}
+                {eff.trunkOpen ? "Bagagerum åbent · Luk" : "Bagagerum"}
               </button>
             </div>
 
-            {/* Højre kolonne: TPMS Højre For + Højre Bag + Kabine-tip */}
-            <div className="flex flex-col justify-between h-full py-6 gap-6 items-start text-left">
+            {/* Højre kolonne: TPMS Højre For + Højre Bag */}
+            <div className="flex flex-col justify-between h-full py-5 sm:py-6 gap-4 sm:gap-6 items-start text-left min-w-0">
               <TpmsTag
-                pos="Højre for"
+                pos="H. for"
+                fullPos="Højre for"
                 val={details.tpms_fr}
                 warn={details.tpms_warn_fr}
                 align="left"
               />
               {eff.doorFR || eff.doorRR ? (
-                <div className="px-2 py-1 rounded-lg bg-[var(--warn-soft)] border border-[var(--warn)]/40 text-[10px] font-semibold text-[var(--warn)]">
+                <div className="px-1.5 sm:px-2 py-1 rounded-lg bg-[var(--warn-soft)] border border-[var(--warn)]/40 text-[9px] sm:text-[10px] font-semibold text-[var(--warn)] leading-tight max-w-full">
                   {[eff.doorFR && "Passagerdør åben", eff.doorRR && "Bagdør H åben"].filter(Boolean).join(" · ")}
                 </div>
               ) : (
-                <div className="text-[10px] text-[var(--ink-faint)]">
+                <div className="text-[9px] sm:text-[10px] text-[var(--ink-faint)] leading-tight">
                   {eff.winFR || eff.winRR ? "Vindue H åbent" : "Højre lukket"}
                 </div>
               )}
               <TpmsTag
-                pos="Højre bag"
+                pos="H. bag"
+                fullPos="Højre bag"
                 val={details.tpms_rr}
                 warn={details.tpms_warn_rr}
                 align="left"
@@ -1348,7 +1374,7 @@ export function TeslaHeroStage({
             </div>
           </div>
 
-          <p className="relative z-10 text-[10px] text-[var(--ink-faint)] mt-2.5 text-center">
+          <p className="relative z-10 text-[10px] text-[var(--ink-faint)] mt-2.5 text-center px-2">
             Tryk på sæder eller rat for varme · Tryk på Frunk, Bagagerum eller Lås for direkte styring
           </p>
         </div>
@@ -1359,23 +1385,32 @@ export function TeslaHeroStage({
 
 function TpmsTag({
   pos,
+  fullPos,
   val,
   warn,
   align,
 }: {
   pos: string;
+  fullPos?: string;
   val?: number | null;
   warn?: boolean;
   align: "left" | "right";
 }) {
   const tone = tpmsTone(val, warn);
   return (
-    <div className={`px-2 py-1.5 rounded-xl bg-[var(--surface)]/75 border border-[var(--line)] ${align === "right" ? "text-right" : "text-left"}`}>
-      <div className="text-[10px] text-[var(--ink-faint)] leading-tight">{pos}</div>
-      <div className="text-xs sm:text-sm font-bold tabular mt-0.5" style={{ color: val != null ? "var(--ink)" : "var(--ink-faint)" }}>
+    <div
+      className={`px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl bg-[var(--surface)]/75 border border-[var(--line)] max-w-full ${
+        align === "right" ? "text-right" : "text-left"
+      }`}
+    >
+      <div className="text-[9px] sm:text-[10px] text-[var(--ink-faint)] leading-tight truncate">
+        <span className="sm:hidden">{pos}</span>
+        <span className="hidden sm:inline">{fullPos || pos}</span>
+      </div>
+      <div className="text-[11px] sm:text-sm font-bold tabular mt-0.5 whitespace-nowrap" style={{ color: val != null ? "var(--ink)" : "var(--ink-faint)" }}>
         {val != null ? `${val.toFixed(1).replace(".", ",")} bar` : "– bar"}
       </div>
-      <div className="text-[10px] font-semibold leading-tight" style={{ color: tone.fg }}>
+      <div className="text-[9px] sm:text-[10px] font-semibold leading-tight" style={{ color: tone.fg }}>
         {tone.label}
       </div>
     </div>
