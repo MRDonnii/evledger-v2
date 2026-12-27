@@ -19,7 +19,7 @@ import {
   Thermometer,
   Zap,
 } from "lucide-react";
-import type { Vehicle, VehicleDetails, VehicleTelemetry } from "../api/client";
+import { api, type Vehicle, type VehicleDetails, type VehicleTelemetry } from "../api/client";
 import type { CameraPreset } from "./Tesla3DViewer";
 
 const Tesla3DViewer = lazy(() =>
@@ -140,6 +140,7 @@ export function TeslaHeroStage({
   onSteeringClick,
 }: Props) {
   const [viewMode, setViewMode] = useState<HeroStageMode>("studio");
+  const [hasOfficial3D, setHasOfficial3D] = useState(false);
   const [testPanelOpen, setTestPanelOpen] = useState(false);
   const [testToggles, setTestToggles] = useState<PreviewToggles>(EMPTY_PREVIEW);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("front_left");
@@ -148,14 +149,20 @@ export function TeslaHeroStage({
   const [isFlashing, setIsFlashing] = useState(false);
   const [isHonking, setIsHonking] = useState(false);
 
-  // Hvis brugeren har uploadet sin egen fotorealistiske .glb 3D-model, brug automatisk 360° 3D som standard!
+  // Tjek om brugeren har uploadet den officielle Tesla-app .glb 3D-model (aldrig 404 i konsol)
   useEffect(() => {
     let active = true;
-    fetch(`/api/uploads/veh_${encodeURIComponent(vehicle.id)}.glb`, { method: "HEAD", credentials: "include" })
-      .then((r) => {
-        if (active && r.ok) setViewMode("webgl");
+    api
+      .getVehicleModel3D(vehicle.id)
+      .then((info) => {
+        if (!active) return;
+        const ok = Boolean(info?.exists);
+        setHasOfficial3D(ok);
+        if (ok) setViewMode("webgl");
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setHasOfficial3D(false);
+      });
     return () => {
       active = false;
     };
@@ -179,8 +186,9 @@ export function TeslaHeroStage({
       const next = { ...prev, [key]: nextVal };
       if (key === "heating" && nextVal) next.cooling = false;
       if (key === "cooling" && nextVal) next.heating = false;
-      // Hvis brugeren tester individuelle døre eller kombinationer, vis det i 360° 3D og drej kameraet til delen!
-      if (nextVal) {
+      // Hvis den officielle Tesla-app 3D-model er indlæst, skift til 360° 3D og drej kameraet til delen!
+      // Ellers bliv på det rigtige fotorealistiske Model 3-billede (skift aldrig til en tom/tegnet 3D-bil).
+      if (nextVal && hasOfficial3D) {
         if (key === "doorFL" || key === "doorFR" || key === "doorRL" || key === "doorRR" || key === "windows") {
           setViewMode("webgl");
         }
@@ -418,9 +426,9 @@ export function TeslaHeroStage({
           </button>
         </div>
 
-        {/* Højre side: Kameravinkler (i 360° 3D) + Test individuelle døre/dele */}
+        {/* Højre side: Kameravinkler (kun når officiel 3D-model er aktiv) + Test individuelle døre/dele */}
         <div className="flex items-center gap-1 overflow-x-auto max-w-full">
-          {viewMode === "webgl" && (
+          {viewMode === "webgl" && hasOfficial3D && (
             <>
               {(
                 [
@@ -591,8 +599,10 @@ export function TeslaHeroStage({
             <Tesla3DViewer
               cameraPreset={cameraPreset}
               cameraTrigger={cameraTrigger}
+              fallbackImageUrl={vehicle.image_url || null}
               canUploadModel={canUploadModel}
               onModelToast={onToast}
+              onCustomModelChange={(has) => setHasOfficial3D(has)}
               state={{
                 vehicleId: vehicle.id,
                 bodyColor: vehicle.color || "#475569",
@@ -768,17 +778,23 @@ export function TeslaHeroStage({
                 </span>
               )}
             </div>
-            {anyOpening && (
-              <button
-                type="button"
-                onClick={() => setViewMode("webgl")}
-                className="pointer-events-auto ev-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/45 shadow-sm"
-              >
-                <AlertTriangle className="w-3 h-3 animate-pulse" />
-                <span>{openBadges.join(" · ")} åben</span>
-                <span className="underline ml-0.5">Se 360°</span>
-              </button>
-            )}
+            {anyOpening &&
+              (hasOfficial3D ? (
+                <button
+                  type="button"
+                  onClick={() => setViewMode("webgl")}
+                  className="pointer-events-auto ev-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/45 shadow-sm"
+                >
+                  <AlertTriangle className="w-3 h-3 animate-pulse" />
+                  <span>{openBadges.join(" · ")} åben</span>
+                  <span className="underline ml-0.5">Se 360°</span>
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/45 shadow-sm">
+                  <AlertTriangle className="w-3 h-3 animate-pulse" />
+                  <span>{openBadges.join(" · ")} åben</span>
+                </span>
+              ))}
           </div>
 
           <div className="relative w-full max-w-[500px] aspect-[16/9] flex items-center justify-center mt-5 mb-2">

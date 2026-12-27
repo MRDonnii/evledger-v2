@@ -1,6 +1,8 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -70,6 +72,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v2/vehicles/{id}", s.requireAdmin(s.handleDeleteVehicle))
 	mux.HandleFunc("POST /api/v2/vehicles/{id}/command", s.requireWriter(s.handleVehicleCommand))
 	mux.HandleFunc("POST /api/v2/vehicles/{id}/sync", s.requireWriter(s.handleV1VehicleSync))
+	mux.HandleFunc("GET /api/v2/vehicles/{id}/model3d", s.requireAuth(s.handleGetVehicleModel3D))
 	mux.HandleFunc("POST /api/v2/vehicles/{id}/model3d", s.requireAdmin(s.handleUploadVehicleModel3D))
 	mux.HandleFunc("DELETE /api/v2/vehicles/{id}/model3d", s.requireAdmin(s.handleDeleteVehicleModel3D))
 	mux.HandleFunc("PATCH /api/v2/trips/{id}", s.requireWriter(s.handlePatchTrip))
@@ -734,11 +737,50 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if strings.HasSuffix(strings.ToLower(name), ".glb") {
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".glb") {
 		w.Header().Set("Content-Type", "model/gltf-binary")
+		w.Header().Set("Cache-Control", "no-cache")
+	} else if strings.HasSuffix(lower, "_meta.json") || strings.HasSuffix(lower, "_studio.png") {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
 	}
-	w.Header().Set("Cache-Control", "public, max-age=86400")
 	http.ServeFile(w, r, full)
+}
+
+func (s *Server) handleGetVehicleModel3D(w http.ResponseWriter, r *http.Request, _ *domain.User) {
+	id := filepath.Base(strings.TrimSpace(r.PathValue("id")))
+	if id == "" || id == "." || strings.Contains(id, "..") {
+		writeError(w, http.StatusBadRequest, "ugyldigt bil-id")
+		return
+	}
+	glbPath := filepath.Join(s.uploadsDir, "veh_"+id+".glb")
+	st, err := os.Stat(glbPath)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"exists": false})
+		return
+	}
+	metaPath := filepath.Join(s.uploadsDir, "veh_"+id+"_meta.json")
+	studioPath := filepath.Join(s.uploadsDir, "veh_"+id+"_studio.png")
+	_, hasMeta := os.Stat(metaPath)
+	_, hasStudio := os.Stat(studioPath)
+	ver := st.ModTime().Unix()
+	resp := map[string]any{
+		"exists":     true,
+		"size":       st.Size(),
+		"updated_at": st.ModTime().UTC().Format(time.RFC3339),
+		"model_url":  fmt.Sprintf("/api/uploads/veh_%s.glb?v=%d", id, ver),
+		"has_meta":   hasMeta == nil,
+		"has_studio": hasStudio == nil,
+	}
+	if hasMeta == nil {
+		resp["meta_url"] = fmt.Sprintf("/api/uploads/veh_%s_meta.json?v=%d", id, ver)
+	}
+	if hasStudio == nil {
+		resp["studio_url"] = fmt.Sprintf("/api/uploads/veh_%s_studio.png?v=%d", id, ver)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleUploadVehicleModel3D(w http.ResponseWriter, r *http.Request, u *domain.User) {
@@ -747,12 +789,13 @@ func (s *Server) handleUploadVehicleModel3D(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "ugyldigt bil-id")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 45<<20) // maks 45 MB .glb
+	const maxUpload = 150 << 20 // maks 150 MB (.glb eller .zip fra tesla-model-extractor)
+	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
 	var data []byte
 	var err error
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
-		if err = r.ParseMultipartForm(45 << 20); err != nil {
-			writeError(w, http.StatusBadRequest, "kunne ikke læse filupload (maks 45 MB)")
+		if err = r.ParseMultipartForm(32 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "kunne ikke læse filupload (maks 150 MB)")
 			return
 		}
 		f, _, ferr := r.FormFile("file")
@@ -761,33 +804,108 @@ func (s *Server) handleUploadVehicleModel3D(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		defer f.Close()
-		data, err = io.ReadAll(f)
+		data, err = io.ReadAll(io.LimitReader(f, maxUpload+1))
 	} else {
-		data, err = io.ReadAll(r.Body)
+		data, err = io.ReadAll(io.LimitReader(r.Body, maxUpload+1))
 	}
-	if err != nil || len(data) < 12 {
-		writeError(w, http.StatusBadRequest, "ugyldig eller tom .glb-fil")
-		return
-	}
-	// Verificér glTF binary magic header ("glTF")
-	if string(data[:4]) != "glTF" {
-		writeError(w, http.StatusBadRequest, "filen er ikke en gyldig binær .glb (glTF) 3D-model")
+	if err != nil || len(data) < 12 || int64(len(data)) > maxUpload {
+		writeError(w, http.StatusBadRequest, "ugyldig, tom eller for stor fil (maks 150 MB)")
 		return
 	}
 	if err := os.MkdirAll(s.uploadsDir, 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	dst := filepath.Join(s.uploadsDir, "veh_"+id+".glb")
-	if err := os.WriteFile(dst, data, 0o644); err != nil {
+
+	glbDst := filepath.Join(s.uploadsDir, "veh_"+id+".glb")
+	metaDst := filepath.Join(s.uploadsDir, "veh_"+id+"_meta.json")
+	studioDst := filepath.Join(s.uploadsDir, "veh_"+id+"_studio.png")
+
+	var glbData, metaData, studioData []byte
+
+	switch {
+	case string(data[:4]) == "glTF":
+		glbData = data
+	case len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4:
+		// ZIP-eksport fra tesla-model-extractor (indeholder fx Model3.glb + unreal.json + studio_panorama.png)
+		zr, zerr := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if zerr != nil {
+			writeError(w, http.StatusBadRequest, "kunne ikke åbne .zip-filen")
+			return
+		}
+		var bestGlb *zip.File
+		for _, zf := range zr.File {
+			if zf.FileInfo().IsDir() {
+				continue
+			}
+			ln := strings.ToLower(zf.Name)
+			base := strings.ToLower(filepath.Base(zf.Name))
+			if strings.HasSuffix(base, ".glb") && !strings.Contains(ln, "/wheels/") && !strings.Contains(ln, "/cables/") {
+				if bestGlb == nil || zf.UncompressedSize64 > bestGlb.UncompressedSize64 {
+					bestGlb = zf
+				}
+			} else if base == "unreal.json" && metaData == nil {
+				if rc, err := zf.Open(); err == nil {
+					metaData, _ = io.ReadAll(io.LimitReader(rc, 10<<20))
+					_ = rc.Close()
+				}
+			} else if (base == "studio_panorama.png" || strings.HasSuffix(base, "panorama.png")) && studioData == nil {
+				if rc, err := zf.Open(); err == nil {
+					studioData, _ = io.ReadAll(io.LimitReader(rc, 25<<20))
+					_ = rc.Close()
+				}
+			}
+		}
+		if bestGlb == nil {
+			writeError(w, http.StatusBadRequest, "fandt ingen bil-.glb inde i .zip-filen (eksportér med tesla-model-extractor i GLB-tilstand)")
+			return
+		}
+		rc, oerr := bestGlb.Open()
+		if oerr != nil {
+			writeError(w, http.StatusBadRequest, "kunne ikke læse .glb fra .zip")
+			return
+		}
+		glbData, err = io.ReadAll(io.LimitReader(rc, maxUpload))
+		_ = rc.Close()
+		if err != nil || len(glbData) < 12 || string(glbData[:4]) != "glTF" {
+			writeError(w, http.StatusBadRequest, ".glb-filen i .zip er ikke en gyldig binær glTF-model")
+			return
+		}
+	default:
+		writeError(w, http.StatusBadRequest, "filen skal være en Tesla-app .glb eller en .zip fra tesla-model-extractor")
+		return
+	}
+
+	if err := os.WriteFile(glbDst, glbData, 0o644); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"model_url": "/api/uploads/veh_" + id + ".glb",
-		"size":      len(data),
-	})
+	if len(metaData) > 0 {
+		_ = os.WriteFile(metaDst, metaData, 0o644)
+	} else {
+		_ = os.Remove(metaDst)
+	}
+	if len(studioData) > 0 {
+		_ = os.WriteFile(studioDst, studioData, 0o644)
+	} else {
+		_ = os.Remove(studioDst)
+	}
+
+	ver := time.Now().Unix()
+	resp := map[string]any{
+		"ok":         true,
+		"model_url":  fmt.Sprintf("/api/uploads/veh_%s.glb?v=%d", id, ver),
+		"size":       len(glbData),
+		"has_meta":   len(metaData) > 0,
+		"has_studio": len(studioData) > 0,
+	}
+	if len(metaData) > 0 {
+		resp["meta_url"] = fmt.Sprintf("/api/uploads/veh_%s_meta.json?v=%d", id, ver)
+	}
+	if len(studioData) > 0 {
+		resp["studio_url"] = fmt.Sprintf("/api/uploads/veh_%s_studio.png?v=%d", id, ver)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleDeleteVehicleModel3D(w http.ResponseWriter, r *http.Request, u *domain.User) {
@@ -797,6 +915,8 @@ func (s *Server) handleDeleteVehicleModel3D(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	_ = os.Remove(filepath.Join(s.uploadsDir, "veh_"+id+".glb"))
+	_ = os.Remove(filepath.Join(s.uploadsDir, "veh_"+id+"_meta.json"))
+	_ = os.Remove(filepath.Join(s.uploadsDir, "veh_"+id+"_studio.png"))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

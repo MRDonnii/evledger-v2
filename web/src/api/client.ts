@@ -489,7 +489,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ command, params }),
     }),
-  uploadVehicleModel3D: async (id: string, file: File): Promise<{ ok: boolean; model_url: string; size: number }> => {
+  getVehicleModel3D: (id: string) =>
+    req<{
+      exists: boolean;
+      size?: number;
+      updated_at?: string;
+      model_url?: string;
+      has_meta?: boolean;
+      meta_url?: string;
+      has_studio?: boolean;
+      studio_url?: string;
+    }>(`/api/v2/vehicles/${encodeURIComponent(id)}/model3d`),
+  uploadVehicleModel3D: async (
+    id: string,
+    file: File,
+  ): Promise<{
+    ok: boolean;
+    model_url: string;
+    size: number;
+    has_meta?: boolean;
+    meta_url?: string;
+    has_studio?: boolean;
+    studio_url?: string;
+  }> => {
     const fd = new FormData();
     fd.append("file", file);
     const res = await fetch(`/api/v2/vehicles/${encodeURIComponent(id)}/model3d`, {
