@@ -38,6 +38,59 @@ func (h *HAClient) Configured() bool {
 	return h != nil && h.baseURL != "" && h.token != ""
 }
 
+func (h *HAClient) TestConnection(ctx context.Context) error {
+	if !h.Configured() {
+		return fmt.Errorf("Home Assistant URL eller token mangler")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.baseURL+"/api/", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+h.token)
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Home Assistant svarede HTTP %d", resp.StatusCode)
+	}
+	h.mu.Lock()
+	h.connected = true
+	h.lastCheck = time.Now()
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *HAClient) NotifyWithError(ctx context.Context, targetsCSV, title, message string) (int, error) {
+	if !h.Configured() {
+		return 0, fmt.Errorf("Home Assistant er ikke forbundet")
+	}
+	sent := 0
+	var lastErr error
+	for _, raw := range strings.Split(targetsCSV, ",") {
+		svc := strings.TrimSpace(strings.TrimPrefix(raw, "notify."))
+		if svc == "" {
+			continue
+		}
+		if err := h.CallService(ctx, "notify", svc, map[string]any{
+			"title":   title,
+			"message": message,
+		}); err != nil {
+			lastErr = err
+		} else {
+			sent++
+		}
+	}
+	if sent == 0 {
+		if lastErr != nil {
+			return 0, lastErr
+		}
+		return 0, fmt.Errorf("ingen gyldige notify-modtagere angivet")
+	}
+	return sent, nil
+}
+
 func (h *HAClient) Connected(ctx context.Context) bool {
 	if !h.Configured() {
 		return false
@@ -173,9 +226,9 @@ func (h *HAClient) SendVehicleCommand(ctx context.Context, haConfigJSON, command
 	}
 
 	switch command {
-	case "lock":
+	case "lock", "door_lock":
 		return h.CallService(ctx, "lock", "lock", map[string]any{"entity_id": "lock." + prefix + "_lock"})
-	case "unlock":
+	case "unlock", "door_unlock":
 		return h.CallService(ctx, "lock", "unlock", map[string]any{"entity_id": "lock." + prefix + "_lock"})
 	case "climate_on":
 		return h.CallService(ctx, "climate", "turn_on", map[string]any{"entity_id": "climate." + prefix + "_climate"})
@@ -193,7 +246,7 @@ func (h *HAClient) SendVehicleCommand(ctx context.Context, haConfigJSON, command
 		return h.CallService(ctx, "button", "press", map[string]any{"entity_id": "button." + prefix + "_wake"})
 	case "honk":
 		return h.CallService(ctx, "button", "press", map[string]any{"entity_id": "button." + prefix + "_horn"})
-	case "flash":
+	case "flash", "flash_lights":
 		return h.CallService(ctx, "button", "press", map[string]any{"entity_id": "button." + prefix + "_flash_lights"})
 	case "set_charge_limit":
 		pct := cfgFloat(params, "percent", "value")

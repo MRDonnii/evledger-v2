@@ -277,3 +277,36 @@ func (m *Manager) Logout(r *http.Request) {
 		}
 	}
 }
+
+func (m *Manager) CreateUser(username, password, role, displayName, rfidTag string) (*domain.User, error) {
+	uNorm := strings.ToLower(strings.TrimSpace(username))
+	if uNorm == "" || len(password) < 6 {
+		return nil, errors.New("brugernavn kræves og adgangskode skal være mindst 6 tegn")
+	}
+	switch role {
+	case "admin", "family", "guest":
+	default:
+		role = "family"
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	idTok, _ := RandomToken(8)
+	if strings.TrimSpace(displayName) == "" {
+		displayName = uNorm
+	}
+	u := domain.User{
+		ID:           idTok,
+		Username:     uNorm,
+		PasswordHash: hash,
+		Role:         role,
+		DisplayName:  strings.TrimSpace(displayName),
+		RFIDTag:      strings.TrimSpace(rfidTag),
+		CreatedAt:    time.Now().UTC(),
+	}
+	if err := m.db.CreateUser(u); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}

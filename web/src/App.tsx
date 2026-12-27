@@ -220,10 +220,13 @@ export function App() {
           ) : tab === "devices" ? (
             <DevicesPage
               state={state}
+              user={user}
               onSelectVehicle={(id) => {
                 setSelectedVehicleId(id);
                 setTab("overview");
               }}
+              onToast={showToast}
+              onRefresh={() => void refreshState()}
             />
           ) : tab === "logs" ? (
             <LogsPage />

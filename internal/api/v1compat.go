@@ -37,15 +37,46 @@ func (s *Server) registerV1Compat(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/export/sessions.csv", s.requireAuth(s.handleExportSessionsCSV))
 	mux.HandleFunc("GET /api/system/update/check", s.requireAuth(s.handleV1UpdateCheck))
 
-	// Bil-, ladeboks- og HA-styringsendpoints
+	// Bil-, ladeboks-, indstillings- og HA-styringsendpoints
+	mux.HandleFunc("GET /api/vehicles", s.requireAuth(s.handleListVehicles))
+	mux.HandleFunc("POST /api/vehicles", s.requireAdmin(s.handleCreateVehicle))
 	mux.HandleFunc("PATCH /api/vehicles/{id}", s.requireWriter(s.handlePatchVehicle))
+	mux.HandleFunc("DELETE /api/vehicles/{id}", s.requireAdmin(s.handleDeleteVehicle))
 	mux.HandleFunc("POST /api/vehicles/{id}/command", s.requireWriter(s.handleVehicleCommand))
 	mux.HandleFunc("POST /api/vehicles/{id}/sync", s.requireWriter(s.handleV1VehicleSync))
 	mux.HandleFunc("POST /api/vehicles/{id}/cheap-fill", s.requireWriter(s.handleV1CheapFill))
-	mux.HandleFunc("PATCH /api/chargers/{id}", s.requireWriter(s.handleV1PatchCharger))
+
+	mux.HandleFunc("GET /api/chargers", s.requireAuth(s.handleListChargers))
+	mux.HandleFunc("POST /api/chargers", s.requireAdmin(s.handleCreateCharger))
+	mux.HandleFunc("PATCH /api/chargers/{id}", s.requireWriter(s.handlePatchChargerFull))
+	mux.HandleFunc("DELETE /api/chargers/{id}", s.requireAdmin(s.handleDeleteCharger))
 	mux.HandleFunc("POST /api/chargers/{id}/zaptec/command", s.requireWriter(s.handleV1ZaptecCommand))
-	mux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handlePatchSettings))
-	mux.HandleFunc("PATCH /api/settings", s.requireAdmin(s.handlePatchSettings))
+
+	mux.HandleFunc("GET /api/circuits", s.requireAuth(s.handleListCircuits))
+	mux.HandleFunc("POST /api/circuits", s.requireAdmin(s.handleCreateCircuit))
+	mux.HandleFunc("DELETE /api/circuits/{id}", s.requireAdmin(s.handleDeleteCircuit))
+
+	mux.HandleFunc("GET /api/solar", s.requireAuth(s.handleListSolar))
+	mux.HandleFunc("POST /api/solar", s.requireAdmin(s.handleCreateSolar))
+	mux.HandleFunc("PATCH /api/solar/{id}", s.requireAdmin(s.handlePatchSolar))
+	mux.HandleFunc("DELETE /api/solar/{id}", s.requireAdmin(s.handleDeleteSolar))
+
+	mux.HandleFunc("GET /api/users", s.requireAdmin(s.handleListUsers))
+	mux.HandleFunc("POST /api/users", s.requireAdmin(s.handleCreateUser))
+	mux.HandleFunc("PATCH /api/users/{id}", s.requireAdmin(s.handlePatchUser))
+	mux.HandleFunc("DELETE /api/users/{id}", s.requireAdmin(s.handleDeleteUser))
+
+	mux.HandleFunc("GET /api/settings", s.requireAdmin(s.handleGetFullSettings))
+	mux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handlePatchFullSettings))
+	mux.HandleFunc("PATCH /api/settings", s.requireAdmin(s.handlePatchFullSettings))
+	mux.HandleFunc("POST /api/prices/stromligning/discover", s.requireAdmin(s.handleStromligningDiscover))
+	mux.HandleFunc("POST /api/ha/test", s.requireAdmin(s.handleHATest))
+	mux.HandleFunc("POST /api/selftest", s.requireAdmin(s.handleSelftest))
+	mux.HandleFunc("GET /api/remote-access/status", s.requireAdmin(s.handleRemoteAccessStatus))
+	mux.HandleFunc("GET /api/backup/list", s.requireAdmin(s.handleBackupList))
+	mux.HandleFunc("POST /api/backup/now", s.requireAdmin(s.handleBackupNow))
+	mux.HandleFunc("GET /api/backup/download", s.requireAdmin(s.handleBackupDownload))
+	mux.HandleFunc("GET /api/export/trips.csv", s.requireAuth(s.handleExportTripsCSV))
 	mux.HandleFunc("POST /api/ha-bridge/push", s.requireWriter(s.handleV1HABridgePush))
 	mux.HandleFunc("POST /api/checks/{id}/fix", s.requireWriter(s.handleV1FixCheck))
 }
@@ -242,6 +273,11 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 		}
 	}
 
+	circuits, _ := s.db.ListCircuits()
+	if circuits == nil {
+		circuits = []domain.Circuit{}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":      st.Version,
 		"updated_at":   st.UpdatedAt,
@@ -269,7 +305,7 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 		},
 		"chargers":       chgMap,
 		"vehicles":       vehMap,
-		"circuits":       []any{},
+		"circuits":       circuits,
 		"ocpp_connected": st.OCPPConnected,
 		"dry_run":        st.DryRun,
 		"refund_enabled": refundEnabled,

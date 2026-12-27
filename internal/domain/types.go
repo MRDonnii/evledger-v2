@@ -67,35 +67,71 @@ type APIKey struct {
 
 // Vehicle er den typede bilkonfiguration + seneste kendte batteristatus.
 type Vehicle struct {
-	ID                 string     `json:"id"`
-	Name               string     `json:"name"`
-	ModelKey           string     `json:"model_key"`
-	ModelName          string     `json:"model_name"`
-	BodyStyle          string     `json:"body_style"`
-	CapacityKwh        float64    `json:"capacity_kwh"`
-	Chemistry          string     `json:"chemistry"` // "lfp" | "nmc"
-	ChargeMode         ChargeMode `json:"charge_mode"`
-	TargetSoc          float64    `json:"target_soc"`
-	MinSoc             float64    `json:"min_soc"`
-	SessionTargetSoc   *float64   `json:"session_target_soc,omitempty"`
-	ReadyBy            string     `json:"ready_by"`
-	PriceCap           float64    `json:"price_cap"`
-	CheapPriceLimit    *float64   `json:"cheap_price_limit,omitempty"`
-	WeekPlanEnabled    bool       `json:"week_plan_enabled"`
-	WeekPlanJSON       string     `json:"-"`
-	OneTimeDeadline    string     `json:"one_time_deadline,omitempty"`
-	OneTimeTargetSoc   *float64   `json:"one_time_target_soc,omitempty"`
-	Soc                *float64   `json:"soc"`
-	RangeKm            *float64   `json:"range_km"`
-	Plugged            bool       `json:"plugged"`
-	Charging           bool       `json:"charging"`
-	ImageURL           string     `json:"image_url,omitempty"`
-	APIDriver          string     `json:"api_driver"`
-	HAConfigJSON       string     `json:"-"`
-	CommuteConfigJSON  string     `json:"-"`
-	LastAPISync        string     `json:"last_api_sync,omitempty"`
-	SupportsCommands   bool       `json:"supports_commands"`
-	Color              string     `json:"color,omitempty"`
+	ID                   string     `json:"id"`
+	Name                 string     `json:"name"`
+	ModelKey             string     `json:"model_key"`
+	ModelName            string     `json:"model_name"`
+	BodyStyle            string     `json:"body_style"`
+	CapacityKwh          float64    `json:"capacity_kwh"`
+	Chemistry            string     `json:"chemistry"` // "lfp" | "nmc" | "nca"
+	VIN                  string     `json:"vin,omitempty"`
+	RFIDTag              string     `json:"rfid_tag,omitempty"`
+	Priority             int        `json:"priority"`
+	ChargeMode           ChargeMode `json:"charge_mode"`
+	DefaultChargeMode    string     `json:"default_charge_mode,omitempty"`
+	PlanStrategy         string     `json:"plan_strategy,omitempty"` // "daily" | "week_safe" | "week_cheapest"
+	TargetSoc            float64    `json:"target_soc"`
+	MinSoc               float64    `json:"min_soc"`
+	SessionTargetSoc     *float64   `json:"session_target_soc,omitempty"`
+	ReadyBy              string     `json:"ready_by"`
+	PriceCap             float64    `json:"price_cap"`
+	CheapPriceLimit      *float64   `json:"cheap_price_limit,omitempty"`
+	BonusSoc             float64    `json:"bonus_soc"`
+	LFPCalibrationDays   int        `json:"lfp_calibration_days"`
+	WeekPlanEnabled      bool       `json:"week_plan_enabled"`
+	WeekPlanJSON         string     `json:"week_plan_json,omitempty"`
+	SmartDaysJSON        string     `json:"smart_days_json,omitempty"`
+	OneTimeDeadline      string     `json:"one_time_deadline,omitempty"`
+	OneTimeTargetSoc     *float64   `json:"one_time_target_soc,omitempty"`
+	Soc                  *float64   `json:"soc"`
+	RangeKm              *float64   `json:"range_km"`
+	Plugged              bool       `json:"plugged"`
+	Charging             bool       `json:"charging"`
+	ImageURL             string     `json:"image_url,omitempty"`
+	APIDriver            string     `json:"api_driver"`
+	HAConfigJSON         string     `json:"ha_config_json,omitempty"`
+	CommuteConfigJSON    string     `json:"commute_config_json,omitempty"`
+	NotifyMorningReceipt bool       `json:"notify_morning_receipt"`
+	NotifyEveningWarning bool       `json:"notify_evening_warning"`
+	NotifyCheapFill      bool       `json:"notify_cheap_fill"`
+	LastAPISync          string     `json:"last_api_sync,omitempty"`
+	SupportsCommands     bool       `json:"supports_commands"`
+	Color                string     `json:"color,omitempty"`
+}
+
+// Circuit er en sikringsgruppe til dynamisk lastbalancering.
+type Circuit struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	MaxCurrentA float64 `json:"max_current_a"`
+	MaxPowerW   float64 `json:"max_power_w"`
+	ParentID    string  `json:"parent_id,omitempty"`
+	CreatedAt   string  `json:"created_at,omitempty"`
+}
+
+// SolarSite er en opsat solcelle-/husmåler (fx Shelly Pro 3EM, Fronius, HA-bridge).
+type SolarSite struct {
+	ID              string  `json:"id"`
+	Name            string  `json:"name"`
+	Driver          string  `json:"driver"`
+	TemplateID      string  `json:"template_id,omitempty"`
+	ConfigJSON      string  `json:"config_json,omitempty"`
+	BatteryPriority string  `json:"battery_priority"`
+	BatteryGridLock bool    `json:"battery_grid_lock"`
+	CloudBufferS    int     `json:"cloud_buffer_s"`
+	ExportPrice     float64 `json:"export_price"`
+	Enabled         bool    `json:"enabled"`
+	CreatedAt       string  `json:"created_at,omitempty"`
 }
 
 // VehicleTelemetry er seneste målte live-telemetri for en bil (ren tabel i v2, ikke JSON-blob).

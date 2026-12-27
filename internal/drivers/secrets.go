@@ -57,6 +57,64 @@ func (s *SecretsStore) HA() (url, token string) {
 	return s.data.HAURL, s.data.HAToken
 }
 
+func (s *SecretsStore) UpdateHA(url, token string, clearToken bool) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.HAURL = url
+	if clearToken {
+		s.data.HAToken = ""
+	} else if token != "" {
+		s.data.HAToken = token
+	}
+	return s.saveLocked()
+}
+
+func (s *SecretsStore) UpdateChargerConfig(id string, cfg map[string]any) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.Chargers == nil {
+		s.data.Chargers = map[string]map[string]any{}
+	}
+	cur := s.data.Chargers[id]
+	if cur == nil {
+		cur = map[string]any{}
+	}
+	for k, v := range cfg {
+		if str, ok := v.(string); ok && str == "" && (k == "password" || k == "token") {
+			continue
+		}
+		cur[k] = v
+	}
+	s.data.Chargers[id] = cur
+	return s.saveLocked()
+}
+
+func (s *SecretsStore) DeleteChargerConfig(id string) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.data.Chargers, id)
+	return s.saveLocked()
+}
+
+func (s *SecretsStore) DeleteVehicleConfig(id string) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.data.Vehicles, id)
+	return s.saveLocked()
+}
+
 func (s *SecretsStore) ChargerConfig(id string) map[string]any {
 	if s == nil {
 		return nil

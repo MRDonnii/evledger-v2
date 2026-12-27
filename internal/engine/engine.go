@@ -16,7 +16,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.3"
+const AppVersion = "2.0.0-beta.4"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -119,6 +119,106 @@ func (e *Engine) TriggerTick() {
 	case e.tickCh <- struct{}{}:
 	default:
 	}
+}
+
+func (e *Engine) Secrets() *drivers.SecretsStore {
+	return e.secrets
+}
+
+func (e *Engine) PriceFetcher() *drivers.PriceFetcher {
+	return e.prices
+}
+
+func (e *Engine) ReloadHA(url, token string) {
+	e.mu.Lock()
+	e.ha = drivers.NewHAClient(url, token)
+	e.mu.Unlock()
+	e.TriggerTick()
+}
+
+func (e *Engine) ReloadCharger(id string) {
+	e.mu.Lock()
+	delete(e.zaptecs, id)
+	e.mu.Unlock()
+	e.TriggerTick()
+}
+
+func (e *Engine) RefreshPricesNow(ctx context.Context) {
+	e.refreshPrices(ctx)
+}
+
+func (e *Engine) TestHA(ctx context.Context, url, token string) error {
+	if url == "" || token == "" {
+		savedURL, savedTok := "", ""
+		if e.secrets != nil {
+			savedURL, savedTok = e.secrets.HA()
+		}
+		if url == "" {
+			url = savedURL
+		}
+		if token == "" {
+			token = savedTok
+		}
+	}
+	cli := drivers.NewHAClient(url, token)
+	return cli.TestConnection(ctx)
+}
+
+func (e *Engine) SendTestNotification(ctx context.Context, targets string) (int, error) {
+	if strings.TrimSpace(targets) == "" {
+		settings, _ := e.db.GetSettings()
+		targets = settings["notify_targets"]
+	}
+	e.mu.RLock()
+	ha := e.ha
+	e.mu.RUnlock()
+	if ha == nil || !ha.Configured() {
+		return 0, fmt.Errorf("Home Assistant er ikke forbundet")
+	}
+	return ha.NotifyWithError(ctx, targets, "EV Ledger v2 testbesked", "Forbindelsen fra EV Ledger v2 til din telefon virker!")
+}
+
+func (e *Engine) RunSelftest(ctx context.Context) map[string]any {
+	st := e.State()
+	settings, _ := e.db.GetSettings()
+	items := []map[string]any{}
+
+	items = append(items, map[string]any{
+		"name":   "Elpriser",
+		"ok":     st.PriceNow != nil,
+		"detail": fmt.Sprintf("Kilde: %s · %d intervaller i cache", st.PriceSource, len(e.priceSlots)),
+	})
+	haOK := e.ha != nil && e.ha.Connected(ctx)
+	items = append(items, map[string]any{
+		"name":   "Home Assistant",
+		"ok":     haOK,
+		"detail": map[bool]string{true: "Forbundet (" + settings["ha_url"] + ")", false: "Ikke forbundet"}[haOK],
+	})
+	for _, cv := range st.Chargers {
+		items = append(items, map[string]any{
+			"name":   "Ladeboks: " + cv.Charger.Name,
+			"ok":     cv.Telemetry.Online,
+			"detail": fmt.Sprintf("%s · tilstand=%s · %.1f kW", strings.ToUpper(cv.Charger.Driver), cv.Telemetry.State, cv.Telemetry.PowerW/1000),
+		})
+	}
+	for _, vv := range st.Vehicles {
+		socStr := "ukendt"
+		if vv.Vehicle.Soc != nil {
+			socStr = fmt.Sprintf("%.0f%%", *vv.Vehicle.Soc)
+		}
+		items = append(items, map[string]any{
+			"name":   "Bil: " + vv.Vehicle.Name,
+			"ok":     vv.Vehicle.Soc != nil,
+			"detail": fmt.Sprintf("SoC %s · %s · tilstand=%s", socStr, vv.Activity.Label, vv.Vehicle.ChargeMode),
+		})
+	}
+	allOK := true
+	for _, it := range items {
+		if ok, _ := it["ok"].(bool); !ok {
+			allOK = false
+		}
+	}
+	return map[string]any{"ok": allOK, "items": items}
 }
 
 func (e *Engine) State() domain.DashboardState {
@@ -411,10 +511,21 @@ func (e *Engine) Tick(ctx context.Context) {
 		}
 
 		effTarget := v.TargetSoc
+		readyBy := v.ReadyBy
+		if v.WeekPlanEnabled && v.WeekPlanJSON != "" && v.WeekPlanJSON != "{}" {
+			if wpReady, wpTarget, ok := resolveWeekPlan(v.WeekPlanJSON, nowLocal); ok {
+				if wpReady != "" {
+					readyBy = wpReady
+				}
+				if wpTarget > 0 {
+					effTarget = wpTarget
+				}
+			}
+		}
 		if v.SessionTargetSoc != nil {
 			effTarget = *v.SessionTargetSoc
 		}
-		deadline := core.NextDeadline(nowLocal, v.ReadyBy)
+		deadline := core.NextDeadline(nowLocal, readyBy)
 		if v.OneTimeDeadline != "" {
 			if dt, err := time.Parse(time.RFC3339, v.OneTimeDeadline); err == nil && dt.After(now) {
 				deadline = dt.In(e.loc)
@@ -1095,4 +1206,38 @@ func (e *Engine) SendZaptecCommand(ctx context.Context, chargerID, command strin
 	e.db.AppendEvent("charge", "info", ch.ID, fmt.Sprintf("Zaptec '%s' sendt af %s", command, actor), "bruger", "ok")
 	e.TriggerTick()
 	return "Zaptec-kommando udført", nil
+}
+
+// resolveWeekPlan finder næste aktiverede dag i ugeplanen (0=Man .. 6=Søn) og returnerer (ready_by, target_soc, ok).
+func resolveWeekPlan(rawJSON string, nowLocal time.Time) (string, float64, bool) {
+	var plan map[string]struct {
+		Enabled   bool    `json:"enabled"`
+		ReadyBy   string  `json:"ready_by"`
+		TargetSoc float64 `json:"target_soc"`
+	}
+	if json.Unmarshal([]byte(rawJSON), &plan) != nil || len(plan) == 0 {
+		return "", 0, false
+	}
+	// Go Weekday: Sunday=0, Monday=1..Saturday=6 -> v1 index: Monday=0..Sunday=6
+	wd := (int(nowLocal.Weekday()) + 6) % 7
+	for offset := 0; offset < 7; offset++ {
+		dayIdx := (wd + offset) % 7
+		entry, ok := plan[strconv.Itoa(dayIdx)]
+		if !ok || !entry.Enabled {
+			continue
+		}
+		if offset == 0 && entry.ReadyBy != "" {
+			parts := strings.Split(entry.ReadyBy, ":")
+			if len(parts) == 2 {
+				hh, _ := strconv.Atoi(parts[0])
+				mm, _ := strconv.Atoi(parts[1])
+				todayTarget := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), hh, mm, 0, 0, nowLocal.Location())
+				if !todayTarget.After(nowLocal) {
+					continue
+				}
+			}
+		}
+		return entry.ReadyBy, entry.TargetSoc, true
+	}
+	return "", 0, false
 }

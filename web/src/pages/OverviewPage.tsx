@@ -220,14 +220,14 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
             <CmdButton
               icon={tel?.locked === false ? LockOpen : Lock}
-              label={armedCmd === "door_unlock" ? "Tryk igen" : tel?.locked === false ? "Lås bil" : "Lås op"}
-              active={tel?.locked === false || armedCmd === "door_unlock"}
-              tone={armedCmd === "door_unlock" ? "var(--warn)" : undefined}
+              label={armedCmd === "unlock" ? "Tryk igen" : tel?.locked === false ? "Lås bil" : "Lås op"}
+              active={tel?.locked === false || armedCmd === "unlock"}
+              tone={armedCmd === "unlock" ? "var(--warn)" : undefined}
               disabled={busy}
               onClick={() =>
                 tel?.locked === false
-                  ? runCommand("door_lock", "Bilen låses")
-                  : runCommand("door_unlock", "Bilen låses op", true)
+                  ? runCommand("lock", "Bilen låses")
+                  : runCommand("unlock", "Bilen låses op", true)
               }
             />
             <CmdButton
@@ -522,7 +522,7 @@ function ModeGrid({
 }) {
   const tiles = [
     { id: "smart", title: "Smart", sub: "Billigste timer", icon: Zap, active: current === "smart", color: "var(--charge)", action: () => onSelect("smart") },
-    { id: "plan", title: "Skema og mål", sub: "Klar-tid og %", icon: Calendar, active: false, color: "var(--drive)", action: onOpenPlan },
+    { id: "plan", title: "Skema og mål", sub: "Klar-tid, % & pris", icon: Calendar, active: false, color: "var(--drive)", action: onOpenPlan },
     { id: "trip", title: "Engangstur", sub: oneTimeActive ? "Planlagt" : "Enkelt afgang", icon: Clock, active: oneTimeActive, color: "var(--drive)", action: onOpenTrip },
     ...(plugged
       ? [
@@ -533,30 +533,59 @@ function ModeGrid({
       : []),
   ];
 
+  const extraModes: { id: ChargeMode; label: string }[] = [
+    { id: "solar_cheapest", label: "Sol + billigst" },
+    { id: "solar", label: "Kun sol" },
+    { id: "price_cap", label: "Prisloft" },
+    { id: "manual", label: "Manuel" },
+  ];
+
   return (
-    <div className="grid grid-cols-3 gap-2.5">
-      {tiles.map((t) => {
-        const Icon = t.icon;
-        return (
-          <button
-            key={t.id}
-            type="button"
-            disabled={busy}
-            onClick={t.action}
-            className="p-3 rounded-2xl border text-left transition-colors min-h-[76px] flex flex-col justify-between"
-            style={{
-              background: t.active ? "var(--surface-2)" : "transparent",
-              borderColor: t.active ? t.color : "var(--line)",
-            }}
-          >
-            <Icon className="w-4 h-4" style={{ color: t.active ? t.color : "var(--ink-muted)" }} />
-            <div>
-              <div className="text-xs sm:text-sm font-semibold">{t.title}</div>
-              <div className="text-[11px] text-[var(--ink-muted)] truncate">{t.sub}</div>
-            </div>
-          </button>
-        );
-      })}
+    <div className="space-y-2.5">
+      <div className="grid grid-cols-3 gap-2.5">
+        {tiles.map((t) => {
+          const Icon = t.icon;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              disabled={busy}
+              onClick={t.action}
+              className="p-3 rounded-2xl border text-left transition-colors min-h-[76px] flex flex-col justify-between"
+              style={{
+                background: t.active ? "var(--surface-2)" : "transparent",
+                borderColor: t.active ? t.color : "var(--line)",
+              }}
+            >
+              <Icon className="w-4 h-4" style={{ color: t.active ? t.color : "var(--ink-muted)" }} />
+              <div>
+                <div className="text-xs sm:text-sm font-semibold">{t.title}</div>
+                <div className="text-[11px] text-[var(--ink-muted)] truncate">{t.sub}</div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {extraModes.map((em) => {
+          const active = current === em.id;
+          return (
+            <button
+              key={em.id}
+              type="button"
+              disabled={busy}
+              onClick={() => onSelect(em.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors min-h-[34px] ${
+                active
+                  ? "bg-[var(--drive-soft)] border-[var(--drive)] text-[var(--drive)]"
+                  : "bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-muted)] hover:text-[var(--ink)]"
+              }`}
+            >
+              {em.label}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

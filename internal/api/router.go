@@ -59,21 +59,54 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v2/history", s.requireAuth(s.handleHistory))
 	mux.HandleFunc("GET /api/v2/logs", s.requireAuth(s.handleLogs))
 	mux.HandleFunc("GET /api/v2/export/sessions.csv", s.requireAuth(s.handleExportSessionsCSV))
+	mux.HandleFunc("GET /api/v2/export/trips.csv", s.requireAuth(s.handleExportTripsCSV))
 	mux.HandleFunc("GET /api/uploads/{file}", s.handleUploadFile)
 
 	// Skrive-endpoints (admin / family)
+	mux.HandleFunc("GET /api/v2/vehicles", s.requireAuth(s.handleListVehicles))
+	mux.HandleFunc("POST /api/v2/vehicles", s.requireAdmin(s.handleCreateVehicle))
 	mux.HandleFunc("PATCH /api/v2/vehicles/{id}", s.requireWriter(s.handlePatchVehicle))
+	mux.HandleFunc("DELETE /api/v2/vehicles/{id}", s.requireAdmin(s.handleDeleteVehicle))
 	mux.HandleFunc("POST /api/v2/vehicles/{id}/command", s.requireWriter(s.handleVehicleCommand))
+	mux.HandleFunc("POST /api/v2/vehicles/{id}/sync", s.requireWriter(s.handleV1VehicleSync))
 	mux.HandleFunc("PATCH /api/v2/trips/{id}", s.requireWriter(s.handlePatchTrip))
 
-	// Admin-endpoints
-	mux.HandleFunc("GET /api/v2/settings", s.requireAdmin(s.handleGetSettings))
-	mux.HandleFunc("PATCH /api/v2/settings", s.requireAdmin(s.handlePatchSettings))
+	// Ladebokse, sikringsgrupper & solceller/målere
+	mux.HandleFunc("GET /api/v2/chargers", s.requireAuth(s.handleListChargers))
+	mux.HandleFunc("POST /api/v2/chargers", s.requireAdmin(s.handleCreateCharger))
+	mux.HandleFunc("PATCH /api/v2/chargers/{id}", s.requireWriter(s.handlePatchChargerFull))
+	mux.HandleFunc("DELETE /api/v2/chargers/{id}", s.requireAdmin(s.handleDeleteCharger))
+	mux.HandleFunc("POST /api/v2/chargers/{id}/zaptec/command", s.requireWriter(s.handleV1ZaptecCommand))
+
+	mux.HandleFunc("GET /api/v2/circuits", s.requireAuth(s.handleListCircuits))
+	mux.HandleFunc("POST /api/v2/circuits", s.requireAdmin(s.handleCreateCircuit))
+	mux.HandleFunc("DELETE /api/v2/circuits/{id}", s.requireAdmin(s.handleDeleteCircuit))
+
+	mux.HandleFunc("GET /api/v2/solar", s.requireAuth(s.handleListSolar))
+	mux.HandleFunc("POST /api/v2/solar", s.requireAdmin(s.handleCreateSolar))
+	mux.HandleFunc("PATCH /api/v2/solar/{id}", s.requireAdmin(s.handlePatchSolar))
+	mux.HandleFunc("DELETE /api/v2/solar/{id}", s.requireAdmin(s.handleDeleteSolar))
+
+	// Admin-endpoints (indstillinger, priser, HA, brugere, API-nøgler, backup, selvtjek)
+	mux.HandleFunc("GET /api/v2/settings", s.requireAdmin(s.handleGetFullSettings))
+	mux.HandleFunc("PATCH /api/v2/settings", s.requireAdmin(s.handlePatchFullSettings))
+	mux.HandleFunc("POST /api/v2/prices/stromligning/discover", s.requireAdmin(s.handleStromligningDiscover))
+	mux.HandleFunc("POST /api/v2/ha/test", s.requireAdmin(s.handleHATest))
+	mux.HandleFunc("POST /api/v2/notify/test", s.requireAdmin(s.handleNotifyTest))
+	mux.HandleFunc("POST /api/v2/selftest", s.requireAdmin(s.handleSelftest))
+	mux.HandleFunc("GET /api/v2/remote-access/status", s.requireAdmin(s.handleRemoteAccessStatus))
+
+	mux.HandleFunc("GET /api/v2/users", s.requireAdmin(s.handleListUsers))
+	mux.HandleFunc("POST /api/v2/users", s.requireAdmin(s.handleCreateUser))
+	mux.HandleFunc("PATCH /api/v2/users/{id}", s.requireAdmin(s.handlePatchUser))
+	mux.HandleFunc("DELETE /api/v2/users/{id}", s.requireAdmin(s.handleDeleteUser))
+
 	mux.HandleFunc("GET /api/v2/api-keys", s.requireAdmin(s.handleListAPIKeys))
 	mux.HandleFunc("POST /api/v2/api-keys", s.requireAdmin(s.handleCreateAPIKey))
 	mux.HandleFunc("DELETE /api/v2/api-keys/{id}", s.requireAdmin(s.handleDeleteAPIKey))
+	mux.HandleFunc("GET /api/v2/backup/list", s.requireAdmin(s.handleBackupList))
 	mux.HandleFunc("POST /api/v2/backup/now", s.requireAdmin(s.handleBackupNow))
-	mux.HandleFunc("POST /api/v2/chargers/{id}/zaptec/command", s.requireWriter(s.handleV1ZaptecCommand))
+	mux.HandleFunc("GET /api/v2/backup/download", s.requireAdmin(s.handleBackupDownload))
 
 	// v1-kompatible endpoints (til native iOS-app & Home Assistant integration)
 	s.registerV1Compat(mux)
@@ -293,24 +326,81 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 	}
 
 	var patch struct {
-		ChargeMode       *string  `json:"charge_mode"`
-		TargetSoc        *float64 `json:"target_soc"`
-		MinSoc           *float64 `json:"min_soc"`
-		SessionTargetSoc *float64 `json:"session_target_soc"`
-		ClearSessionTgt  bool     `json:"clear_session_target"`
-		ReadyBy          *string  `json:"ready_by"`
-		PriceCap         *float64 `json:"price_cap"`
-		WeekPlanEnabled  *bool    `json:"week_plan_enabled"`
-		OneTimeDeadline  *string  `json:"one_time_deadline"`
-		OneTimeTargetSoc *float64 `json:"one_time_target_soc"`
-		ClearOneTime     bool     `json:"clear_one_time"`
+		Name                 *string         `json:"name"`
+		ModelKey             *string         `json:"model_key"`
+		ModelName            *string         `json:"model_name"`
+		CapacityKwh          *float64        `json:"capacity_kwh"`
+		Chemistry            *string         `json:"chemistry"`
+		VIN                  *string         `json:"vin"`
+		RFIDTag              *string         `json:"rfid_tag"`
+		Priority             *int            `json:"priority"`
+		ChargeMode           *string         `json:"charge_mode"`
+		DefaultChargeMode    *string         `json:"default_charge_mode"`
+		PlanStrategy         *string         `json:"plan_strategy"`
+		TargetSoc            *float64        `json:"target_soc"`
+		MinSoc               *float64        `json:"min_soc"`
+		SessionTargetSoc     *float64        `json:"session_target_soc"`
+		ClearSessionTgt      bool            `json:"clear_session_target"`
+		ReadyBy              *string         `json:"ready_by"`
+		PriceCap             *float64        `json:"price_cap"`
+		CheapPriceLimit      *float64        `json:"cheap_price_limit"`
+		ClearCheapPriceLimit bool            `json:"clear_cheap_price_limit"`
+		BonusSoc             *float64        `json:"bonus_soc"`
+		LFPCalibrationDays   *int            `json:"lfp_calibration_days"`
+		WeekPlanEnabled      *bool           `json:"week_plan_enabled"`
+		WeekPlan             json.RawMessage `json:"week_plan"`
+		SmartDays            json.RawMessage `json:"smart_days"`
+		OneTimeDeadline      *string         `json:"one_time_deadline"`
+		OneTimeTargetSoc     *float64        `json:"one_time_target_soc"`
+		ClearOneTime         bool            `json:"clear_one_time"`
+		APIDriver            *string         `json:"api_driver"`
+		HAConfig             json.RawMessage `json:"ha_config"`
+		CommuteConfig        json.RawMessage `json:"commute_config"`
+		NotifyMorningReceipt *bool           `json:"notify_morning_receipt"`
+		NotifyEveningWarning *bool           `json:"notify_evening_warning"`
+		NotifyCheapFill      *bool           `json:"notify_cheap_fill"`
+		ImageURL             *string         `json:"image_url"`
+		Color                *string         `json:"color"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		writeError(w, http.StatusBadRequest, "Ugyldig JSON")
 		return
 	}
+	if patch.Name != nil && strings.TrimSpace(*patch.Name) != "" {
+		target.Name = strings.TrimSpace(*patch.Name)
+	}
+	if patch.ModelKey != nil {
+		target.ModelKey = strings.TrimSpace(*patch.ModelKey)
+	}
+	if patch.ModelName != nil {
+		target.ModelName = strings.TrimSpace(*patch.ModelName)
+	}
+	if patch.CapacityKwh != nil && *patch.CapacityKwh >= 5 && *patch.CapacityKwh <= 250 {
+		target.CapacityKwh = *patch.CapacityKwh
+	}
+	if patch.Chemistry != nil {
+		c := strings.ToLower(strings.TrimSpace(*patch.Chemistry))
+		if c == "lfp" || c == "nmc" || c == "nca" {
+			target.Chemistry = c
+		}
+	}
+	if patch.VIN != nil {
+		target.VIN = strings.TrimSpace(*patch.VIN)
+	}
+	if patch.RFIDTag != nil {
+		target.RFIDTag = strings.TrimSpace(*patch.RFIDTag)
+	}
+	if patch.Priority != nil && *patch.Priority >= 1 && *patch.Priority <= 10 {
+		target.Priority = *patch.Priority
+	}
 	if patch.ChargeMode != nil {
 		target.ChargeMode = domain.ChargeMode(*patch.ChargeMode)
+	}
+	if patch.DefaultChargeMode != nil {
+		target.DefaultChargeMode = strings.TrimSpace(*patch.DefaultChargeMode)
+	}
+	if patch.PlanStrategy != nil && (*patch.PlanStrategy == "daily" || *patch.PlanStrategy == "week_safe" || *patch.PlanStrategy == "week_cheapest") {
+		target.PlanStrategy = *patch.PlanStrategy
 	}
 	if patch.TargetSoc != nil && *patch.TargetSoc >= 20 && *patch.TargetSoc <= 100 {
 		target.TargetSoc = *patch.TargetSoc
@@ -329,8 +419,25 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 	if patch.PriceCap != nil && *patch.PriceCap >= 0 {
 		target.PriceCap = *patch.PriceCap
 	}
+	if patch.ClearCheapPriceLimit {
+		target.CheapPriceLimit = nil
+	} else if patch.CheapPriceLimit != nil {
+		target.CheapPriceLimit = patch.CheapPriceLimit
+	}
+	if patch.BonusSoc != nil && *patch.BonusSoc >= 50 && *patch.BonusSoc <= 100 {
+		target.BonusSoc = *patch.BonusSoc
+	}
+	if patch.LFPCalibrationDays != nil && *patch.LFPCalibrationDays >= 0 && *patch.LFPCalibrationDays <= 90 {
+		target.LFPCalibrationDays = *patch.LFPCalibrationDays
+	}
 	if patch.WeekPlanEnabled != nil {
 		target.WeekPlanEnabled = *patch.WeekPlanEnabled
+	}
+	if len(patch.WeekPlan) > 0 && string(patch.WeekPlan) != "null" {
+		target.WeekPlanJSON = string(patch.WeekPlan)
+	}
+	if len(patch.SmartDays) > 0 && string(patch.SmartDays) != "null" {
+		target.SmartDaysJSON = string(patch.SmartDays)
 	}
 	if patch.ClearOneTime {
 		target.OneTimeDeadline = ""
@@ -342,6 +449,30 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 		if patch.OneTimeTargetSoc != nil {
 			target.OneTimeTargetSoc = patch.OneTimeTargetSoc
 		}
+	}
+	if patch.APIDriver != nil && strings.TrimSpace(*patch.APIDriver) != "" {
+		target.APIDriver = strings.TrimSpace(*patch.APIDriver)
+	}
+	if len(patch.HAConfig) > 0 && string(patch.HAConfig) != "null" {
+		target.HAConfigJSON = string(patch.HAConfig)
+	}
+	if len(patch.CommuteConfig) > 0 && string(patch.CommuteConfig) != "null" {
+		target.CommuteConfigJSON = string(patch.CommuteConfig)
+	}
+	if patch.NotifyMorningReceipt != nil {
+		target.NotifyMorningReceipt = *patch.NotifyMorningReceipt
+	}
+	if patch.NotifyEveningWarning != nil {
+		target.NotifyEveningWarning = *patch.NotifyEveningWarning
+	}
+	if patch.NotifyCheapFill != nil {
+		target.NotifyCheapFill = *patch.NotifyCheapFill
+	}
+	if patch.ImageURL != nil {
+		target.ImageURL = strings.TrimSpace(*patch.ImageURL)
+	}
+	if patch.Color != nil && strings.TrimSpace(*patch.Color) != "" {
+		target.Color = strings.TrimSpace(*patch.Color)
 	}
 
 	if err := s.db.SaveVehicle(*target); err != nil {

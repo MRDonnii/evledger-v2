@@ -73,6 +73,30 @@ func (d *DB) ListUsers() ([]domain.User, error) {
 	return out, nil
 }
 
+func (d *DB) UpdateUser(id, displayName, role, rfidTag, newPasswordHash string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if newPasswordHash != "" {
+		_, err := d.sql.Exec(
+			`UPDATE users SET display_name = ?, role = ?, rfid_tag = ?, password_hash = ? WHERE id = ?`,
+			displayName, role, rfidTag, newPasswordHash, id,
+		)
+		return err
+	}
+	_, err := d.sql.Exec(
+		`UPDATE users SET display_name = ?, role = ?, rfid_tag = ? WHERE id = ?`,
+		displayName, role, rfidTag, id,
+	)
+	return err
+}
+
+func (d *DB) DeleteUser(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`DELETE FROM users WHERE id = ?`, id)
+	return err
+}
+
 func (d *DB) CreateSession(tokenHash, userID string, expires time.Time) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -204,12 +228,17 @@ func (d *DB) ListVehicles() ([]domain.Vehicle, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	rows, err := d.sql.Query(`
-		SELECT id, name, model_key, model_name, body_style, capacity_kwh, chemistry, charge_mode,
+		SELECT id, name, model_key, model_name, body_style, capacity_kwh, chemistry,
+		       COALESCE(vin,''), COALESCE(rfid_tag,''), COALESCE(priority,1),
+		       charge_mode, COALESCE(default_charge_mode,''), COALESCE(plan_strategy,'daily'),
 		       target_soc, min_soc, session_target_soc, ready_by, price_cap, cheap_price_limit,
-		       week_plan_enabled, week_plan_json, one_time_deadline, one_time_target_soc,
+		       COALESCE(bonus_soc,90), COALESCE(lfp_calibration_days,14),
+		       week_plan_enabled, week_plan_json, COALESCE(smart_days_json,'{}'),
+		       one_time_deadline, one_time_target_soc,
 		       soc, range_km, plugged, charging, image_url, api_driver, ha_config_json,
-		       commute_config_json, last_api_sync, supports_commands, color
-		FROM vehicles ORDER BY name COLLATE NOCASE`)
+		       commute_config_json, COALESCE(notify_morning_receipt,1), COALESCE(notify_evening_warning,1),
+		       COALESCE(notify_cheap_fill,1), last_api_sync, supports_commands, color
+		FROM vehicles ORDER BY priority ASC, name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -218,14 +247,18 @@ func (d *DB) ListVehicles() ([]domain.Vehicle, error) {
 	for rows.Next() {
 		var v domain.Vehicle
 		var mode string
-		var wpEn, plugged, charging, cmds int
+		var wpEn, plugged, charging, cmds, nMorn, nEve, nCheap int
 		var sessTgt, cheapLim, oneTgt, soc, rng sql.NullFloat64
 		if err := rows.Scan(
-			&v.ID, &v.Name, &v.ModelKey, &v.ModelName, &v.BodyStyle, &v.CapacityKwh, &v.Chemistry, &mode,
+			&v.ID, &v.Name, &v.ModelKey, &v.ModelName, &v.BodyStyle, &v.CapacityKwh, &v.Chemistry,
+			&v.VIN, &v.RFIDTag, &v.Priority,
+			&mode, &v.DefaultChargeMode, &v.PlanStrategy,
 			&v.TargetSoc, &v.MinSoc, &sessTgt, &v.ReadyBy, &v.PriceCap, &cheapLim,
-			&wpEn, &v.WeekPlanJSON, &v.OneTimeDeadline, &oneTgt,
+			&v.BonusSoc, &v.LFPCalibrationDays,
+			&wpEn, &v.WeekPlanJSON, &v.SmartDaysJSON,
+			&v.OneTimeDeadline, &oneTgt,
 			&soc, &rng, &plugged, &charging, &v.ImageURL, &v.APIDriver, &v.HAConfigJSON,
-			&v.CommuteConfigJSON, &v.LastAPISync, &cmds, &v.Color,
+			&v.CommuteConfigJSON, &nMorn, &nEve, &nCheap, &v.LastAPISync, &cmds, &v.Color,
 		); err != nil {
 			return nil, err
 		}
@@ -234,6 +267,15 @@ func (d *DB) ListVehicles() ([]domain.Vehicle, error) {
 		v.Plugged = plugged != 0
 		v.Charging = charging != 0
 		v.SupportsCommands = cmds != 0
+		v.NotifyMorningReceipt = nMorn != 0
+		v.NotifyEveningWarning = nEve != 0
+		v.NotifyCheapFill = nCheap != 0
+		if v.Priority <= 0 {
+			v.Priority = 1
+		}
+		if v.BonusSoc <= 0 {
+			v.BonusSoc = 90
+		}
 		if sessTgt.Valid {
 			val := sessTgt.Float64
 			v.SessionTargetSoc = &val
@@ -262,32 +304,70 @@ func (d *DB) ListVehicles() ([]domain.Vehicle, error) {
 func (d *DB) SaveVehicle(v domain.Vehicle) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if v.Priority <= 0 {
+		v.Priority = 1
+	}
+	if v.PlanStrategy == "" {
+		v.PlanStrategy = "daily"
+	}
+	if v.BonusSoc <= 0 {
+		v.BonusSoc = 90
+	}
+	if v.WeekPlanJSON == "" {
+		v.WeekPlanJSON = "{}"
+	}
+	if v.SmartDaysJSON == "" {
+		v.SmartDaysJSON = "{}"
+	}
+	if v.HAConfigJSON == "" {
+		v.HAConfigJSON = "{}"
+	}
+	if v.CommuteConfigJSON == "" {
+		v.CommuteConfigJSON = "{}"
+	}
 	_, err := d.sql.Exec(`
 		INSERT INTO vehicles (
-			id, name, model_key, model_name, body_style, capacity_kwh, chemistry, charge_mode,
+			id, name, model_key, model_name, body_style, capacity_kwh, chemistry,
+			vin, rfid_tag, priority, charge_mode, default_charge_mode, plan_strategy,
 			target_soc, min_soc, session_target_soc, ready_by, price_cap, cheap_price_limit,
-			week_plan_enabled, week_plan_json, one_time_deadline, one_time_target_soc,
+			bonus_soc, lfp_calibration_days, week_plan_enabled, week_plan_json, smart_days_json,
+			one_time_deadline, one_time_target_soc,
 			soc, range_km, plugged, charging, image_url, api_driver, ha_config_json,
-			commute_config_json, last_api_sync, supports_commands, color
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			commute_config_json, notify_morning_receipt, notify_evening_warning, notify_cheap_fill,
+			last_api_sync, supports_commands, color
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, model_key=excluded.model_key, model_name=excluded.model_name,
 			body_style=excluded.body_style, capacity_kwh=excluded.capacity_kwh, chemistry=excluded.chemistry,
-			charge_mode=excluded.charge_mode, target_soc=excluded.target_soc, min_soc=excluded.min_soc,
+			vin=excluded.vin, rfid_tag=excluded.rfid_tag, priority=excluded.priority,
+			charge_mode=excluded.charge_mode, default_charge_mode=excluded.default_charge_mode,
+			plan_strategy=excluded.plan_strategy, target_soc=excluded.target_soc, min_soc=excluded.min_soc,
 			session_target_soc=excluded.session_target_soc, ready_by=excluded.ready_by, price_cap=excluded.price_cap,
-			cheap_price_limit=excluded.cheap_price_limit, week_plan_enabled=excluded.week_plan_enabled,
-			week_plan_json=excluded.week_plan_json, one_time_deadline=excluded.one_time_deadline,
-			one_time_target_soc=excluded.one_time_target_soc, soc=excluded.soc, range_km=excluded.range_km,
-			plugged=excluded.plugged, charging=excluded.charging, image_url=excluded.image_url,
-			api_driver=excluded.api_driver, ha_config_json=excluded.ha_config_json,
-			commute_config_json=excluded.commute_config_json, last_api_sync=excluded.last_api_sync,
-			supports_commands=excluded.supports_commands, color=excluded.color`,
-		v.ID, v.Name, v.ModelKey, v.ModelName, v.BodyStyle, v.CapacityKwh, v.Chemistry, string(v.ChargeMode),
+			cheap_price_limit=excluded.cheap_price_limit, bonus_soc=excluded.bonus_soc,
+			lfp_calibration_days=excluded.lfp_calibration_days, week_plan_enabled=excluded.week_plan_enabled,
+			week_plan_json=excluded.week_plan_json, smart_days_json=excluded.smart_days_json,
+			one_time_deadline=excluded.one_time_deadline, one_time_target_soc=excluded.one_time_target_soc,
+			soc=excluded.soc, range_km=excluded.range_km, plugged=excluded.plugged, charging=excluded.charging,
+			image_url=excluded.image_url, api_driver=excluded.api_driver, ha_config_json=excluded.ha_config_json,
+			commute_config_json=excluded.commute_config_json, notify_morning_receipt=excluded.notify_morning_receipt,
+			notify_evening_warning=excluded.notify_evening_warning, notify_cheap_fill=excluded.notify_cheap_fill,
+			last_api_sync=excluded.last_api_sync, supports_commands=excluded.supports_commands, color=excluded.color`,
+		v.ID, v.Name, v.ModelKey, v.ModelName, v.BodyStyle, v.CapacityKwh, v.Chemistry,
+		v.VIN, v.RFIDTag, v.Priority, string(v.ChargeMode), v.DefaultChargeMode, v.PlanStrategy,
 		v.TargetSoc, v.MinSoc, nullFloat(v.SessionTargetSoc), v.ReadyBy, v.PriceCap, nullFloat(v.CheapPriceLimit),
-		boolInt(v.WeekPlanEnabled), v.WeekPlanJSON, v.OneTimeDeadline, nullFloat(v.OneTimeTargetSoc),
+		v.BonusSoc, v.LFPCalibrationDays, boolInt(v.WeekPlanEnabled), v.WeekPlanJSON, v.SmartDaysJSON,
+		v.OneTimeDeadline, nullFloat(v.OneTimeTargetSoc),
 		nullFloat(v.Soc), nullFloat(v.RangeKm), boolInt(v.Plugged), boolInt(v.Charging), v.ImageURL, v.APIDriver,
-		v.HAConfigJSON, v.CommuteConfigJSON, v.LastAPISync, boolInt(v.SupportsCommands), v.Color,
+		v.HAConfigJSON, v.CommuteConfigJSON, boolInt(v.NotifyMorningReceipt), boolInt(v.NotifyEveningWarning),
+		boolInt(v.NotifyCheapFill), v.LastAPISync, boolInt(v.SupportsCommands), v.Color,
 	)
+	return err
+}
+
+func (d *DB) DeleteVehicle(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`DELETE FROM vehicles WHERE id = ?`, id)
 	return err
 }
 
@@ -463,6 +543,120 @@ func (d *DB) SaveCharger(c domain.Charger) error {
 		c.ID, c.Name, c.Driver, c.ConfigJSON, c.MaxCurrentA, c.MinCurrentA, c.Phases,
 		boolInt(c.SupportsPhaseSwitch), c.MainFuseA, c.ActiveVehicleID, c.CircuitID, boolInt(c.Enabled),
 	)
+	return err
+}
+
+func (d *DB) DeleteCharger(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`DELETE FROM chargers WHERE id = ?`, id)
+	return err
+}
+
+// --- Circuits ---
+
+func (d *DB) ListCircuits() ([]domain.Circuit, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	rows, err := d.sql.Query(`SELECT id, name, max_current_a, max_power_w, parent_id, created_at FROM circuits ORDER BY name COLLATE NOCASE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Circuit{}
+	for rows.Next() {
+		var c domain.Circuit
+		if err := rows.Scan(&c.ID, &c.Name, &c.MaxCurrentA, &c.MaxPowerW, &c.ParentID, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (d *DB) SaveCircuit(c domain.Circuit) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c.CreatedAt == "" {
+		c.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := d.sql.Exec(`
+		INSERT INTO circuits (id, name, max_current_a, max_power_w, parent_id, created_at)
+		VALUES (?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, max_current_a=excluded.max_current_a,
+		max_power_w=excluded.max_power_w, parent_id=excluded.parent_id`,
+		c.ID, c.Name, c.MaxCurrentA, c.MaxPowerW, c.ParentID, c.CreatedAt,
+	)
+	return err
+}
+
+func (d *DB) DeleteCircuit(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`DELETE FROM circuits WHERE id = ?`, id)
+	return err
+}
+
+// --- Solar Sites ---
+
+func (d *DB) ListSolarSites() ([]domain.SolarSite, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	rows, err := d.sql.Query(`
+		SELECT id, name, driver, template_id, config_json, battery_priority,
+		       battery_grid_lock, cloud_buffer_s, export_price, enabled, created_at
+		FROM solar_sites ORDER BY name COLLATE NOCASE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.SolarSite{}
+	for rows.Next() {
+		var s domain.SolarSite
+		var gl, en int
+		if err := rows.Scan(&s.ID, &s.Name, &s.Driver, &s.TemplateID, &s.ConfigJSON,
+			&s.BatteryPriority, &gl, &s.CloudBufferS, &s.ExportPrice, &en, &s.CreatedAt); err != nil {
+			return nil, err
+		}
+		s.BatteryGridLock = gl != 0
+		s.Enabled = en != 0
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func (d *DB) SaveSolarSite(s domain.SolarSite) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if s.CreatedAt == "" {
+		s.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if s.ConfigJSON == "" {
+		s.ConfigJSON = "{}"
+	}
+	if s.BatteryPriority == "" {
+		s.BatteryPriority = "car_first"
+	}
+	_, err := d.sql.Exec(`
+		INSERT INTO solar_sites (
+			id, name, driver, template_id, config_json, battery_priority,
+			battery_grid_lock, cloud_buffer_s, export_price, enabled, created_at
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			name=excluded.name, driver=excluded.driver, template_id=excluded.template_id,
+			config_json=excluded.config_json, battery_priority=excluded.battery_priority,
+			battery_grid_lock=excluded.battery_grid_lock, cloud_buffer_s=excluded.cloud_buffer_s,
+			export_price=excluded.export_price, enabled=excluded.enabled`,
+		s.ID, s.Name, s.Driver, s.TemplateID, s.ConfigJSON, s.BatteryPriority,
+		boolInt(s.BatteryGridLock), s.CloudBufferS, s.ExportPrice, boolInt(s.Enabled), s.CreatedAt,
+	)
+	return err
+}
+
+func (d *DB) DeleteSolarSite(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`DELETE FROM solar_sites WHERE id = ?`, id)
 	return err
 }
 

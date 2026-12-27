@@ -266,6 +266,46 @@ CREATE TABLE IF NOT EXISTS price_cache (
 );
 `,
 	},
+	{
+		version: 2,
+		name:    "full_v1_settings_parity",
+		sql: `
+CREATE TABLE IF NOT EXISTS circuits (
+	id            TEXT PRIMARY KEY,
+	name          TEXT NOT NULL,
+	max_current_a REAL NOT NULL DEFAULT 25.0,
+	max_power_w   REAL NOT NULL DEFAULT 0.0,
+	parent_id     TEXT NOT NULL DEFAULT '',
+	created_at    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS solar_sites (
+	id                TEXT PRIMARY KEY,
+	name              TEXT NOT NULL,
+	driver            TEXT NOT NULL DEFAULT 'ha_bridge',
+	template_id       TEXT NOT NULL DEFAULT '',
+	config_json       TEXT NOT NULL DEFAULT '{}',
+	battery_priority  TEXT NOT NULL DEFAULT 'car_first',
+	battery_grid_lock INTEGER NOT NULL DEFAULT 1,
+	cloud_buffer_s    INTEGER NOT NULL DEFAULT 180,
+	export_price      REAL NOT NULL DEFAULT 0.0,
+	enabled           INTEGER NOT NULL DEFAULT 1,
+	created_at        TEXT NOT NULL DEFAULT ''
+);
+
+ALTER TABLE vehicles ADD COLUMN vin TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicles ADD COLUMN rfid_tag TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicles ADD COLUMN priority INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE vehicles ADD COLUMN default_charge_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicles ADD COLUMN plan_strategy TEXT NOT NULL DEFAULT 'daily';
+ALTER TABLE vehicles ADD COLUMN bonus_soc REAL NOT NULL DEFAULT 90.0;
+ALTER TABLE vehicles ADD COLUMN lfp_calibration_days INTEGER NOT NULL DEFAULT 14;
+ALTER TABLE vehicles ADD COLUMN smart_days_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE vehicles ADD COLUMN notify_morning_receipt INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE vehicles ADD COLUMN notify_evening_warning INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE vehicles ADD COLUMN notify_cheap_fill INTEGER NOT NULL DEFAULT 1;
+`,
+	},
 }
 
 func (d *DB) migrate() error {

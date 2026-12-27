@@ -5,6 +5,9 @@ export interface User {
   username: string;
   role: string;
   display_name: string;
+  rfid_tag?: string;
+  created_at?: string;
+  last_login?: string;
 }
 
 export interface AuthMe {
@@ -29,13 +32,23 @@ export interface Vehicle {
   body_style: string;
   capacity_kwh: number;
   chemistry: string;
+  vin?: string;
+  rfid_tag?: string;
+  priority: number;
   charge_mode: ChargeMode;
+  default_charge_mode?: string;
+  plan_strategy?: string;
   target_soc: number;
   min_soc: number;
   session_target_soc?: number | null;
   ready_by: string;
   price_cap: number;
+  cheap_price_limit?: number | null;
+  bonus_soc: number;
+  lfp_calibration_days: number;
   week_plan_enabled: boolean;
+  week_plan_json?: string;
+  smart_days_json?: string;
   one_time_deadline?: string;
   one_time_target_soc?: number | null;
   soc: number | null;
@@ -44,9 +57,75 @@ export interface Vehicle {
   charging: boolean;
   image_url?: string;
   api_driver: string;
+  ha_config_json?: string;
+  commute_config_json?: string;
+  notify_morning_receipt: boolean;
+  notify_evening_warning: boolean;
+  notify_cheap_fill: boolean;
   last_api_sync?: string;
   supports_commands: boolean;
   color?: string;
+}
+
+export interface Circuit {
+  id: string;
+  name: string;
+  max_current_a: number;
+  max_power_w: number;
+  parent_id?: string;
+  created_at?: string;
+}
+
+export interface SolarSite {
+  id: string;
+  name: string;
+  driver: string;
+  template_id?: string;
+  config_json?: string;
+  battery_priority: string;
+  battery_grid_lock: boolean;
+  cloud_buffer_s: number;
+  export_price: number;
+  enabled: boolean;
+  created_at?: string;
+}
+
+export interface BackupFile {
+  name: string;
+  size: number;
+  mod_time: string;
+}
+
+export interface StromligningCompany {
+  id: string;
+  name: string;
+  company: string;
+  surcharge_kr: number;
+  subscription_kr: number;
+  price_area?: string;
+}
+
+export interface StromligningDiscoverResult {
+  postal: string;
+  city: string;
+  lat: string;
+  lon: string;
+  price_area: string;
+  supplier: string;
+  companies: StromligningCompany[];
+}
+
+export interface SelftestResult {
+  ok: boolean;
+  items: { name: string; ok: boolean; detail: string }[];
+}
+
+export interface RemoteAccessStatus {
+  tailscale_state_present: boolean;
+  enabled: boolean;
+  hostname: string;
+  public_url: string;
+  remote_public_url: string;
 }
 
 export interface VehicleTelemetry {
@@ -147,19 +226,22 @@ export interface VehicleView {
   chart: ChartPoint[];
 }
 
+export interface ChargerConfig {
+  id: string;
+  name: string;
+  driver: string;
+  max_current: number;
+  min_current: number;
+  phases: number;
+  supports_phase_switch: boolean;
+  main_fuse_a: number;
+  active_vehicle_id?: string;
+  circuit_id?: string;
+  enabled: boolean;
+}
+
 export interface ChargerView {
-  charger: {
-    id: string;
-    name: string;
-    driver: string;
-    max_current: number;
-    min_current: number;
-    phases: number;
-    supports_phase_switch: boolean;
-    main_fuse_a: number;
-    active_vehicle_id?: string;
-    enabled: boolean;
-  };
+  charger: ChargerConfig;
   telemetry: {
     charger_id: string;
     state: string;
@@ -309,13 +391,65 @@ export const api = {
     }),
   logout: () => req<{ ok: boolean }>("/api/v2/auth/logout", { method: "POST" }),
   state: () => req<DashboardState>("/api/v2/state"),
+
+  // Biler
+  vehicles: () => req<Vehicle[]>("/api/v2/vehicles"),
+  createVehicle: (body: Record<string, unknown>) =>
+    req<Vehicle>("/api/v2/vehicles", { method: "POST", body: JSON.stringify(body) }),
   patchVehicle: (id: string, body: Record<string, unknown>) =>
     req<Vehicle>(`/api/v2/vehicles/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteVehicle: (id: string) =>
+    req<{ ok: boolean }>(`/api/v2/vehicles/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  syncVehicle: (id: string, wake = false) =>
+    req<{ ok: boolean }>(`/api/v2/vehicles/${encodeURIComponent(id)}/sync`, {
+      method: "POST",
+      body: JSON.stringify({ wake }),
+    }),
   vehicleCommand: (id: string, command: string, params: Record<string, unknown> = {}) =>
     req<{ ok: boolean; dry_run?: boolean; message?: string }>(`/api/v2/vehicles/${encodeURIComponent(id)}/command`, {
       method: "POST",
       body: JSON.stringify({ command, params }),
     }),
+
+  // Ladebokse
+  chargers: () => req<ChargerConfig[]>("/api/v2/chargers"),
+  createCharger: (body: Record<string, unknown>) =>
+    req<ChargerConfig>("/api/v2/chargers", { method: "POST", body: JSON.stringify(body) }),
+  patchCharger: (id: string, body: Record<string, unknown>) =>
+    req<ChargerConfig>(`/api/v2/chargers/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteCharger: (id: string) =>
+    req<{ ok: boolean }>(`/api/v2/chargers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  zaptecCommand: (id: string, command: string, value?: number) =>
+    req<{ ok: boolean; message?: string }>(`/api/v2/chargers/${encodeURIComponent(id)}/zaptec/command`, {
+      method: "POST",
+      body: JSON.stringify(value !== undefined ? { command, value } : { command }),
+    }),
+
+  // Sikringsgrupper & Solceller/Målere
+  circuits: () => req<Circuit[]>("/api/v2/circuits"),
+  createCircuit: (body: { name: string; max_current_a: number; max_power_w?: number }) =>
+    req<Circuit>("/api/v2/circuits", { method: "POST", body: JSON.stringify(body) }),
+  deleteCircuit: (id: string) =>
+    req<{ ok: boolean }>(`/api/v2/circuits/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  solarSites: () => req<SolarSite[]>("/api/v2/solar"),
+  createSolarSite: (body: Record<string, unknown>) =>
+    req<SolarSite>("/api/v2/solar", { method: "POST", body: JSON.stringify(body) }),
+  patchSolarSite: (id: string, body: Record<string, unknown>) =>
+    req<SolarSite>(`/api/v2/solar/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteSolarSite: (id: string) =>
+    req<{ ok: boolean }>(`/api/v2/solar/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  // Brugere
+  users: () => req<User[]>("/api/v2/users"),
+  createUser: (body: { username: string; password: string; role: string; display_name?: string; rfid_tag?: string }) =>
+    req<User>("/api/v2/users", { method: "POST", body: JSON.stringify(body) }),
+  patchUser: (id: string, body: { display_name?: string; role?: string; rfid_tag?: string; password?: string }) =>
+    req<{ ok: boolean }>(`/api/v2/users/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteUser: (id: string) =>
+    req<{ ok: boolean }>(`/api/v2/users/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  // Regnskab, log & eksport
   sessions: (limit = 200) => req<ChargeSession[]>(`/api/v2/sessions?limit=${limit}`),
   trips: (limit = 200) => req<Trip[]>(`/api/v2/trips?limit=${limit}`),
   patchTrip: (id: string, business: boolean, purpose = "") =>
@@ -325,9 +459,29 @@ export const api = {
     }),
   history: () => req<HistoryOverview>("/api/v2/history"),
   logs: (limit = 150) => req<EventLogEntry[]>(`/api/v2/logs?limit=${limit}`),
+
+  // Indstillinger, Strømligning, HA, Notify, Selvtjek, Fjernadgang & Backup
   settings: () => req<Record<string, string>>("/api/v2/settings"),
   patchSettings: (body: Record<string, unknown>) =>
-    req<{ ok: boolean }>("/api/v2/settings", { method: "PATCH", body: JSON.stringify(body) }),
+    req<Record<string, string>>("/api/v2/settings", { method: "PATCH", body: JSON.stringify(body) }),
+  discoverStromligning: (postal: string) =>
+    req<StromligningDiscoverResult>("/api/v2/prices/stromligning/discover", {
+      method: "POST",
+      body: JSON.stringify({ postal }),
+    }),
+  testHA: (ha_url: string, ha_token: string) =>
+    req<{ ok: boolean; message: string }>("/api/v2/ha/test", {
+      method: "POST",
+      body: JSON.stringify({ ha_url, ha_token }),
+    }),
+  testNotify: (notify_targets: string) =>
+    req<{ ok: boolean; sent: number; message: string }>("/api/v2/notify/test", {
+      method: "POST",
+      body: JSON.stringify({ notify_targets }),
+    }),
+  selftest: () => req<SelftestResult>("/api/v2/selftest", { method: "POST" }),
+  remoteAccessStatus: () => req<RemoteAccessStatus>("/api/v2/remote-access/status"),
+
   apiKeys: () => req<APIKey[]>("/api/v2/api-keys"),
   createApiKey: (name: string, role: string) =>
     req<{ id: string; name: string; prefix: string; role: string; api_key: string }>("/api/v2/api-keys", {
@@ -335,5 +489,7 @@ export const api = {
       body: JSON.stringify({ name, role }),
     }),
   deleteApiKey: (id: string) => req<{ ok: boolean }>(`/api/v2/api-keys/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  backupList: () => req<BackupFile[]>("/api/v2/backup/list"),
   backupNow: () => req<{ ok: boolean; file: string }>("/api/v2/backup/now", { method: "POST" }),
 };

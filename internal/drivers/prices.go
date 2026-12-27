@@ -55,11 +55,13 @@ func (f *PriceFetcher) Fetch(ctx context.Context, settings map[string]string) (*
 	var res *PriceFetchResult
 	var err error
 
+	priceSource := strings.ToLower(strings.TrimSpace(settings["price_source"]))
 	company := strings.TrimSpace(settings["stromligning_company_id"])
 	latStr := strings.TrimSpace(settings["stromligning_lat"])
 	lonStr := strings.TrimSpace(settings["stromligning_lon"])
-	if company != "" && latStr != "" && lonStr != "" {
-		if slRes, slErr := f.fetchStromligning(ctx, latStr, lonStr, company, settings["stromligning_supplier"], settings["stromligning_company_name"], settings["stromligning_api_key"]); slErr == nil && len(slRes.Slots) >= 8 {
+	wantForecast := settings["stromligning_forecasts"] != "0" && !strings.EqualFold(settings["stromligning_forecasts"], "false")
+	if priceSource != "energidataservice" && company != "" && latStr != "" && lonStr != "" {
+		if slRes, slErr := f.fetchStromligning(ctx, latStr, lonStr, company, settings["stromligning_supplier"], settings["stromligning_company_name"], settings["stromligning_api_key"], wantForecast); slErr == nil && len(slRes.Slots) >= 8 {
 			res = slRes
 		}
 	}
@@ -128,7 +130,7 @@ func (f *PriceFetcher) lookupSupplierID(ctx context.Context, latStr, lonStr, api
 	return list[0].ID, nil
 }
 
-func (f *PriceFetcher) fetchStromligning(ctx context.Context, latStr, lonStr, productID, supplierLabel, companyName, apiKey string) (*PriceFetchResult, error) {
+func (f *PriceFetcher) fetchStromligning(ctx context.Context, latStr, lonStr, productID, supplierLabel, companyName, apiKey string, forecast bool) (*PriceFetchResult, error) {
 	supplierID, err := f.lookupSupplierID(ctx, latStr, lonStr, apiKey)
 	if err != nil {
 		return nil, err
@@ -141,7 +143,11 @@ func (f *PriceFetcher) fetchStromligning(ctx context.Context, latStr, lonStr, pr
 	q.Set("productId", productID)
 	q.Set("supplierId", supplierID)
 	q.Set("from", midnight.Format("2006-01-02T15:04:05.000Z"))
-	q.Set("forecast", "true")
+	if forecast {
+		q.Set("forecast", "true")
+	} else {
+		q.Set("forecast", "false")
+	}
 	u := "https://stromligning.dk/api/prices?" + q.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -388,4 +394,141 @@ func parseFloatOr(s string, def float64) float64 {
 		return def
 	}
 	return v
+}
+
+// StromligningCompany repræsenterer et elprodukt fra Strømligning.dk.
+type StromligningCompany struct {
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Company      string  `json:"company"`
+	Surcharge    float64 `json:"surcharge_kr"`
+	Subscription float64 `json:"subscription_kr"`
+	PriceArea    string  `json:"price_area,omitempty"`
+}
+
+// StromligningDiscoverResult er svaret fra postnummer-opslaget (DAWA + Strømligning).
+type StromligningDiscoverResult struct {
+	Postal    string                `json:"postal"`
+	City      string                `json:"city"`
+	Lat       string                `json:"lat"`
+	Lon       string                `json:"lon"`
+	Area      string                `json:"price_area"`
+	Supplier  string                `json:"supplier"`
+	Companies []StromligningCompany `json:"companies"`
+}
+
+// DiscoverStromligning slår dansk postnummer op via DAWA og henter netselskab + elprodukter fra Strømligning.
+func (f *PriceFetcher) DiscoverStromligning(ctx context.Context, postal, apiKey string) (*StromligningDiscoverResult, error) {
+	postal = strings.TrimSpace(postal)
+	if len(postal) != 4 {
+		return nil, fmt.Errorf("indtast et 4-cifret dansk postnummer")
+	}
+
+	// 1. Slå koordinater op via DAWA
+	dawaURL := "https://api.dataforsyningen.dk/postnumre/" + url.PathEscape(postal)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dawaURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := f.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("kunne ikke slå postnummer op: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ukendt dansk postnummer %s", postal)
+	}
+	var dawa struct {
+		Navn          string    `json:"navn"`
+		VisueltCenter []float64 `json:"visueltcenter"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&dawa); err != nil || len(dawa.VisueltCenter) < 2 {
+		return nil, fmt.Errorf("kunne ikke læse koordinater for postnummer %s", postal)
+	}
+	lonStr := fmt.Sprintf("%.4f", dawa.VisueltCenter[0])
+	latStr := fmt.Sprintf("%.4f", dawa.VisueltCenter[1])
+	area := "DK1"
+	if pNum, err := strconv.Atoi(postal); err == nil && pNum < 5000 {
+		area = "DK2"
+	}
+
+	// 2. Find netselskab via Strømligning
+	supURL := fmt.Sprintf("https://stromligning.dk/api/suppliers/find?lat=%s&long=%s", url.QueryEscape(latStr), url.QueryEscape(lonStr))
+	sReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, supURL, nil)
+	sReq.Header.Set("Accept", "application/json")
+	sReq.Header.Set("User-Agent", "EVLedger-v2/2.0")
+	if strings.TrimSpace(apiKey) != "" {
+		sReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	}
+	supplierName := ""
+	if sResp, err := f.Client.Do(sReq); err == nil {
+		defer sResp.Body.Close()
+		var list []struct {
+			ID          string `json:"id"`
+			CompanyName string `json:"companyName"`
+			Name        string `json:"name"`
+		}
+		if json.NewDecoder(sResp.Body).Decode(&list) == nil && len(list) > 0 {
+			if list[0].CompanyName != "" {
+				supplierName = list[0].CompanyName
+			} else {
+				supplierName = list[0].Name
+			}
+		}
+	}
+
+	// 3. Hent elprodukter fra Strømligning
+	cReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://stromligning.dk/api/companies", nil)
+	cReq.Header.Set("Accept", "application/json")
+	cReq.Header.Set("User-Agent", "EVLedger-v2/2.0")
+	if strings.TrimSpace(apiKey) != "" {
+		cReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	}
+	companies := []StromligningCompany{}
+	if cResp, err := f.Client.Do(cReq); err == nil {
+		defer cResp.Body.Close()
+		var raw []struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			Products []struct {
+				ID           string  `json:"id"`
+				Name         string  `json:"name"`
+				Surcharge    float64 `json:"surcharge"`
+				Subscription float64 `json:"subscriptionMonthly"`
+				PriceArea    string  `json:"priceArea"`
+			} `json:"products"`
+		}
+		if json.NewDecoder(cResp.Body).Decode(&raw) == nil {
+			for _, co := range raw {
+				for _, p := range co.Products {
+					if p.ID == "" {
+						continue
+					}
+					label := co.Name
+					if p.Name != "" && !strings.EqualFold(p.Name, co.Name) {
+						label = co.Name + " - " + p.Name
+					}
+					companies = append(companies, StromligningCompany{
+						ID:           p.ID,
+						Name:         label,
+						Company:      co.Name,
+						Surcharge:    p.Surcharge,
+						Subscription: p.Subscription,
+						PriceArea:    p.PriceArea,
+					})
+				}
+			}
+		}
+	}
+	sort.Slice(companies, func(i, j int) bool { return strings.ToLower(companies[i].Name) < strings.ToLower(companies[j].Name) })
+
+	return &StromligningDiscoverResult{
+		Postal:    postal,
+		City:      dawa.Navn,
+		Lat:       latStr,
+		Lon:       lonStr,
+		Area:      area,
+		Supplier:  supplierName,
+		Companies: companies,
+	}, nil
 }

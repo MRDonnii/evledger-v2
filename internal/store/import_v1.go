@@ -155,6 +155,34 @@ func (d *DB) ImportFromV1(v1DBPath string) (*ImportSummary, error) {
 		rows.Close()
 	}
 
+	// 5b. Sikringsgrupper (circuits)
+	if rows, err := src.Query(`SELECT id, name, COALESCE(max_current_a,25), COALESCE(max_power_w,0), COALESCE(parent_id,''), COALESCE(created_at,'') FROM circuits`); err == nil {
+		for rows.Next() {
+			var c domain.Circuit
+			if rows.Scan(&c.ID, &c.Name, &c.MaxCurrentA, &c.MaxPowerW, &c.ParentID, &c.CreatedAt) == nil {
+				_ = d.SaveCircuit(c)
+			}
+		}
+		rows.Close()
+	}
+
+	// 5c. Solceller & Målere (solar_sites)
+	if rows, err := src.Query(`SELECT id, name, COALESCE(driver,'ha_bridge'), COALESCE(template_id,''), COALESCE(config,'{}'), COALESCE(battery_priority,'car_first'), COALESCE(battery_grid_lock,1), COALESCE(cloud_buffer_s,180), COALESCE(export_price,0), COALESCE(enabled,1), COALESCE(created_at,'') FROM solar_sites`); err == nil {
+		for rows.Next() {
+			var s domain.SolarSite
+			var gl, en int
+			if rows.Scan(&s.ID, &s.Name, &s.Driver, &s.TemplateID, &s.ConfigJSON, &s.BatteryPriority, &gl, &s.CloudBufferS, &s.ExportPrice, &en, &s.CreatedAt) == nil {
+				if strings.HasPrefix(s.ConfigJSON, "enc:") {
+					s.ConfigJSON = "{}"
+				}
+				s.BatteryGridLock = gl != 0
+				s.Enabled = en != 0
+				_ = d.SaveSolarSite(s)
+			}
+		}
+		rows.Close()
+	}
+
 	// 6. Ladesessioner
 	if rows, err := src.Query(`
 		SELECT id, COALESCE(vehicle_id,''), COALESCE(vehicle_name,''), COALESCE(charger_id,''), COALESCE(charger_name,''),
