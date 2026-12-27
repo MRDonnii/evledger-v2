@@ -25,8 +25,12 @@ type GuestStartRequest struct {
 }
 
 func (e *Engine) loadGuestState() *domain.GuestChargeState {
-	raw, err := e.db.GetSetting(guestSettingKey, "")
-	if err != nil || strings.TrimSpace(raw) == "" {
+	settings, err := e.db.GetSettings()
+	if err != nil {
+		return nil
+	}
+	raw := settings[guestSettingKey]
+	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
 	var gs domain.GuestChargeState
