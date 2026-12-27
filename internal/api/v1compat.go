@@ -51,6 +51,8 @@ func (s *Server) registerV1Compat(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/chargers/{id}", s.requireWriter(s.handlePatchChargerFull))
 	mux.HandleFunc("DELETE /api/chargers/{id}", s.requireAdmin(s.handleDeleteCharger))
 	mux.HandleFunc("POST /api/chargers/{id}/zaptec/command", s.requireWriter(s.handleV1ZaptecCommand))
+	mux.HandleFunc("POST /api/guest/start", s.requireWriter(s.handleGuestStart))
+	mux.HandleFunc("POST /api/guest/stop", s.requireWriter(s.handleGuestStop))
 
 	mux.HandleFunc("GET /api/circuits", s.requireAuth(s.handleListCircuits))
 	mux.HandleFunc("POST /api/circuits", s.requireAdmin(s.handleCreateCircuit))
@@ -303,6 +305,7 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"totals":     totals,
 			"by_vehicle": byVeh,
 		},
+		"guest":          st.Guest,
 		"chargers":       chgMap,
 		"vehicles":       vehMap,
 		"circuits":       circuits,
