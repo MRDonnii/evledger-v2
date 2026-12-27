@@ -12,11 +12,12 @@ interface Props {
  * synlige Y-akser selv på smal iPhone, sammenhængende "Billigst"-zone (fra backend) og SoC-linje.
  */
 export function PricePlanChart({ points, currency }: Props) {
-  const [rangeH, setRangeH] = useState<24 | 36>(24);
+  const [rangeH, setRangeH] = useState<12 | 24 | 36 | 0>(24);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   const visible = useMemo(() => {
+    if (rangeH === 0) return points;
     const maxPts = rangeH * 4; // 15-min slots
     return points.slice(0, maxPts);
   }, [points, rangeH]);
@@ -100,16 +101,16 @@ export function PricePlanChart({ points, currency }: Props) {
         </div>
 
         <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--surface-2)] border border-[var(--line)]">
-          {([24, 36] as const).map((h) => (
+          {([12, 24, 36, 0] as const).map((h) => (
             <button
               key={h}
               type="button"
               onClick={() => setRangeH(h)}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors ${
-                rangeH === h ? "bg-[var(--surface)] text-[var(--ink)]" : "text-[var(--ink-muted)]"
+              className={`ev-press px-2.5 py-1 text-xs font-semibold rounded-lg ${
+                rangeH === h ? "bg-[var(--surface)] text-[var(--ink)] shadow-sm" : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
               }`}
             >
-              {h}t
+              {h === 0 ? "Alle" : `${h}t`}
             </button>
           ))}
         </div>
@@ -235,7 +236,8 @@ export function PricePlanChart({ points, currency }: Props) {
         {/* X-akse klokkeslæt */}
         {visible.map((pt, i) => {
           const d = new Date(pt.start);
-          const show = i === 0 || (d.getMinutes() === 0 && d.getHours() % (rangeH === 36 ? 6 : 3) === 0);
+          const stepH = rangeH === 12 ? 2 : rangeH === 24 ? 3 : rangeH === 36 ? 6 : 12;
+          const show = i === 0 || (d.getMinutes() === 0 && d.getHours() % stepH === 0);
           if (!show) return null;
           const cx = padL + i * stepX + stepX / 2;
           return (

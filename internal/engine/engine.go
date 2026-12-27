@@ -16,7 +16,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.4"
+const AppVersion = "2.0.0-beta.5"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -885,6 +885,7 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 						}
 					}
 				}
+				e.mergeHAControls(ctx, v.HAConfigJSON, &tel)
 				_ = e.db.SaveVehicleTelemetry(tel)
 				return &tel
 			}
@@ -894,7 +895,12 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 	// 2. Direkte Home Assistant fallback/bridge (ha_config)
 	if e.ha != nil && e.ha.Configured() && v.HAConfigJSON != "" && v.HAConfigJSON != "{}" {
 		soc, rng, plg, chg := e.ha.PollVehicleHA(ctx, v.HAConfigJSON)
-		if soc != nil || rng != nil || chg != nil {
+		tel, _ := e.db.GetVehicleTelemetry(v.ID)
+		if tel == nil {
+			tel = &domain.VehicleTelemetry{VehicleID: v.ID}
+		}
+		ctrlChanged := e.mergeHAControls(ctx, v.HAConfigJSON, tel)
+		if soc != nil || rng != nil || chg != nil || ctrlChanged {
 			if soc != nil {
 				v.Soc = soc
 			}
@@ -909,7 +915,8 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 			}
 			v.LastAPISync = now.Format(time.RFC3339)
 			_ = e.db.SaveVehicle(*v)
-			tel, _ := e.db.GetVehicleTelemetry(v.ID)
+			tel.UpdatedAt = now.Format(time.RFC3339)
+			_ = e.db.SaveVehicleTelemetry(*tel)
 			return tel
 		}
 	}
@@ -1091,12 +1098,110 @@ func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command stri
 		e.db.AppendEvent("vehicle", "error", vehicleID, fmt.Sprintf("Kommando '%s' fejlede", command), actor, err.Error())
 		return "", err
 	}
+	// Opdatér bilens telemetri optimistisk med det samme så brugeren straks ser knappen skifte tilstand,
+	// og følg op med 2 hurtige HA-tjek efter 2,5s og 6s så den rigtige status fra bilen bekræftes.
+	e.applyOptimisticCommand(vehicleID, command, params)
 	if tc := e.teslaFor(*veh); tc != nil && tc.Configured() {
 		tc.PollFast(5 * time.Minute)
 	}
 	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("Kommando '%s' sendt til %s af %s", command, veh.Name, actor), "bruger", "ok")
 	e.TriggerTick()
+	go func() {
+		time.Sleep(2500 * time.Millisecond)
+		e.TriggerTick()
+		time.Sleep(3500 * time.Millisecond)
+		e.TriggerTick()
+	}()
 	return "Kommando sendt til " + veh.Name, nil
+}
+
+func (e *Engine) mergeHAControls(ctx context.Context, haConfigJSON string, tel *domain.VehicleTelemetry) bool {
+	if e.ha == nil || !e.ha.Configured() || haConfigJSON == "" || haConfigJSON == "{}" {
+		return false
+	}
+	ctrl := e.ha.PollVehicleControlsHA(ctx, haConfigJSON)
+	if ctrl == nil {
+		return false
+	}
+	if ctrl.Locked != nil {
+		tel.Locked = ctrl.Locked
+	}
+	if ctrl.ClimateOn != nil {
+		tel.ClimateOn = ctrl.ClimateOn
+	}
+	if ctrl.DefrostOn != nil {
+		tel.DefrostOn = ctrl.DefrostOn
+	}
+	if ctrl.SentryMode != nil {
+		tel.SentryMode = ctrl.SentryMode
+	}
+	if ctrl.InsideTempC != nil {
+		tel.InsideTempC = ctrl.InsideTempC
+	}
+	if ctrl.OutsideTempC != nil {
+		tel.OutsideTempC = ctrl.OutsideTempC
+	}
+	if ctrl.DriverTempC != nil {
+		tel.DriverTempC = ctrl.DriverTempC
+	}
+	if ctrl.ChargeLimitSoc != nil {
+		tel.ChargeLimitSoc = ctrl.ChargeLimitSoc
+	}
+	return true
+}
+
+func (e *Engine) applyOptimisticCommand(vehicleID, command string, params map[string]any) {
+	tel, _ := e.db.GetVehicleTelemetry(vehicleID)
+	if tel == nil {
+		tel = &domain.VehicleTelemetry{VehicleID: vehicleID}
+	}
+	t, f := true, false
+	changed := true
+	switch command {
+	case "lock", "door_lock":
+		tel.Locked = &t
+	case "unlock", "door_unlock":
+		tel.Locked = &f
+	case "climate_on":
+		tel.ClimateOn = &t
+	case "climate_off":
+		tel.ClimateOn = &f
+		tel.DefrostOn = &f
+	case "defrost_on":
+		tel.DefrostOn = &t
+		tel.ClimateOn = &t
+	case "defrost_off":
+		tel.DefrostOn = &f
+	case "sentry_on":
+		tel.SentryMode = &t
+	case "sentry_off":
+		tel.SentryMode = &f
+	case "set_temperature":
+		for _, k := range []string{"temp", "temperature", "value"} {
+			if raw, ok := params[k]; ok {
+				if v, ok := raw.(float64); ok && v >= 15 && v <= 28 {
+					tel.DriverTempC = &v
+					tel.ClimateOn = &t
+					break
+				}
+			}
+		}
+	case "set_charge_limit":
+		for _, k := range []string{"percent", "value"} {
+			if raw, ok := params[k]; ok {
+				if v, ok := raw.(float64); ok && v >= 50 && v <= 100 {
+					tel.ChargeLimitSoc = &v
+					break
+				}
+			}
+		}
+	default:
+		changed = false
+	}
+	if changed {
+		tel.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		_ = e.db.SaveVehicleTelemetry(*tel)
+	}
 }
 
 // SyncVehicle tvinger et friskt bil-poll (og vækker bilen via HA hvis wake=true og live).

@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Car,
+  Check,
   CheckCircle2,
   Info,
+  Loader2,
   Pencil,
   PlugZap,
   Plus,
@@ -13,6 +15,7 @@ import {
   RotateCcw,
   Sliders,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -48,22 +51,73 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
   const [addChargerOpen, setAddChargerOpen] = useState(false);
   const [zaptecId, setZaptecId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [cmdDone, setCmdDone] = useState<Record<string, "ok" | "err">>({});
 
   useEffect(() => {
     api.circuits().then(setCircuits).catch(() => {});
   }, []);
 
   const runZaptec = async (id: string, cmd: string, label: string, value?: number) => {
-    setBusyId(`${id}:${cmd}`);
+    const key = `${id}:${cmd}:${value ?? ""}`;
+    setBusyId(key);
     try {
       const res = await api.zaptecCommand(id, cmd, value);
+      setCmdDone((prev) => ({ ...prev, [key]: "ok" }));
+      setTimeout(() => setCmdDone((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }), 2400);
       onToast(res.message || label);
       onRefresh();
     } catch (e) {
+      setCmdDone((prev) => ({ ...prev, [key]: "err" }));
+      setTimeout(() => setCmdDone((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }), 3000);
       onToast((e as Error).message, true);
     } finally {
       setBusyId(null);
     }
+  };
+
+  const renderZaptecBtn = (
+    chargerId: string,
+    cmd: string,
+    label: string,
+    toastLabel: string,
+    cls: string,
+    value?: number,
+    icon?: React.ReactNode,
+    confirmMsg?: string,
+  ) => {
+    const key = `${chargerId}:${cmd}:${value ?? ""}`;
+    const isBusy = busyId === key;
+    const result = cmdDone[key];
+    return (
+      <button
+        type="button"
+        disabled={busyId !== null}
+        onClick={() => {
+          if (confirmMsg && !window.confirm(confirmMsg)) return;
+          void runZaptec(chargerId, cmd, toastLabel, value);
+        }}
+        className={`ev-press px-3 py-2 rounded-xl text-xs font-semibold min-h-[38px] inline-flex items-center gap-1.5 disabled:opacity-55 ${cls}`}
+      >
+        {isBusy ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : result === "ok" ? (
+          <Check className="w-3.5 h-3.5 text-[var(--charge)]" />
+        ) : result === "err" ? (
+          <X className="w-3.5 h-3.5 text-[var(--danger)]" />
+        ) : (
+          icon
+        )}
+        <span>{isBusy ? "Sender…" : result === "ok" ? "Udført" : result === "err" ? "Fejlede" : label}</span>
+      </button>
+    );
   };
 
   return (
@@ -189,66 +243,22 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                   <div className="ev-subpanel p-3.5 space-y-2.5">
                     <div className="text-xs font-semibold text-[var(--ink-muted)]">Zaptec direkte styring</div>
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => void runZaptec(ch.id, "resume", "Genoptager ladning")}
-                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--charge-soft)] text-[var(--charge)] min-h-[38px]"
-                      >
-                        Start / Genoptag
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => void runZaptec(ch.id, "stop", "Stopper ladning")}
-                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--warn-soft)] text-[var(--warn)] min-h-[38px]"
-                      >
-                        Stop / Pause
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => void runZaptec(ch.id, "authorize", "Autoriserer boks")}
-                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--surface)] border border-[var(--line)] min-h-[38px]"
-                      >
-                        Autorisér
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => void runZaptec(ch.id, "deauthorize", "Afslutter session")}
-                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--surface)] border border-[var(--line)] min-h-[38px]"
-                      >
-                        Afslut session
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => void runZaptec(ch.id, "set_phases", "Skifter til 1 fase", 1)}
-                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--surface)] border border-[var(--line)] min-h-[38px]"
-                      >
-                        1 fase
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => void runZaptec(ch.id, "set_phases", "Skifter til 3 faser", 3)}
-                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--surface)] border border-[var(--line)] min-h-[38px]"
-                      >
-                        3 faser
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => {
-                          if (window.confirm(`Genstart ${ch.name}?`)) {
-                            void runZaptec(ch.id, "restart", "Genstarter Zaptec-boks");
-                          }
-                        }}
-                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--danger-soft)] text-[var(--danger)] min-h-[38px] inline-flex items-center gap-1"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" /> Genstart boks
-                      </button>
+                      {renderZaptecBtn(ch.id, "resume", "Start / Genoptag", "Genoptager ladning", "bg-[var(--charge-soft)] text-[var(--charge)]")}
+                      {renderZaptecBtn(ch.id, "stop", "Stop / Pause", "Stopper ladning", "bg-[var(--warn-soft)] text-[var(--warn)]")}
+                      {renderZaptecBtn(ch.id, "authorize", "Autorisér", "Autoriserer boks", "bg-[var(--surface)] border border-[var(--line)]")}
+                      {renderZaptecBtn(ch.id, "deauthorize", "Afslut session", "Afslutter session", "bg-[var(--surface)] border border-[var(--line)]")}
+                      {renderZaptecBtn(ch.id, "set_phases", "1 fase", "Skifter til 1 fase", "bg-[var(--surface)] border border-[var(--line)]", 1)}
+                      {renderZaptecBtn(ch.id, "set_phases", "3 faser", "Skifter til 3 faser", "bg-[var(--surface)] border border-[var(--line)]", 3)}
+                      {renderZaptecBtn(
+                        ch.id,
+                        "restart",
+                        "Genstart boks",
+                        "Genstarter Zaptec-boks",
+                        "bg-[var(--danger-soft)] text-[var(--danger)]",
+                        undefined,
+                        <RotateCcw className="w-3.5 h-3.5" />,
+                        `Genstart ${ch.name}?`,
+                      )}
                     </div>
                   </div>
                 )}

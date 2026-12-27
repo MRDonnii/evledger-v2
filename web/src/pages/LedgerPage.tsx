@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { Download } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Briefcase, Coins, Download, Pencil, Printer, Search } from "lucide-react";
 import { api, type ChargeSession, type HistoryOverview, type Trip } from "../api/client";
+import { ModalSheet } from "../components/ModalSheet";
 import { fmtDuration, fmtKm, fmtKwh, fmtMoney, fmtPrice, fmtShortDateTime } from "../lib/format";
 
 interface Props {
@@ -13,15 +14,29 @@ export function LedgerPage({ currency, onToast }: Props) {
   const [history, setHistory] = useState<HistoryOverview | null>(null);
   const [sessions, setSessions] = useState<ChargeSession[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
+  const [businessRate, setBusinessRate] = useState<number>(3.81);
   const [loading, setLoading] = useState(true);
+
+  const [monthFilter, setMonthFilter] = useState<string>("all");
+  const [vehicleFilter, setVehicleFilter] = useState<string>("all");
+  const [onlyBusiness, setOnlyBusiness] = useState<boolean>(false);
+  const [query, setQuery] = useState<string>("");
+  const [editTrip, setEditTrip] = useState<Trip | null>(null);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [h, s, t] = await Promise.all([api.history(), api.sessions(250), api.trips(250)]);
+      const [h, s, t, cfg] = await Promise.all([
+        api.history(),
+        api.sessions(400),
+        api.trips(400),
+        api.settings().catch(() => ({} as Record<string, string>)),
+      ]);
       setHistory(h);
       setSessions(s);
       setTrips(t);
+      const rate = parseFloat(cfg.business_rate_kr || "");
+      if (!Number.isNaN(rate) && rate > 0) setBusinessRate(rate);
     } catch (e) {
       onToast((e as Error).message, true);
     } finally {
@@ -33,6 +48,50 @@ export function LedgerPage({ currency, onToast }: Props) {
     void load();
   }, []);
 
+  const vehicleNames = useMemo(() => {
+    const set = new Set<string>();
+    sessions.forEach((s) => s.vehicle_name && set.add(s.vehicle_name));
+    trips.forEach((t) => t.vehicle_name && set.add(t.vehicle_name));
+    return Array.from(set).sort();
+  }, [sessions, trips]);
+
+  const months = useMemo(() => {
+    const set = new Set<string>();
+    sessions.forEach((s) => s.started_at && set.add(s.started_at.slice(0, 7)));
+    trips.forEach((t) => t.started_at && set.add(t.started_at.slice(0, 7)));
+    return Array.from(set).sort().reverse();
+  }, [sessions, trips]);
+
+  const filteredSessions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return sessions.filter((s) => {
+      if (monthFilter !== "all" && !s.started_at.startsWith(monthFilter)) return false;
+      if (vehicleFilter !== "all" && s.vehicle_name !== vehicleFilter) return false;
+      if (q && !(s.vehicle_name || "").toLowerCase().includes(q) && !(s.location_name || "").toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [sessions, monthFilter, vehicleFilter, query]);
+
+  const filteredTrips = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return trips.filter((t) => {
+      if (monthFilter !== "all" && !t.started_at.startsWith(monthFilter)) return false;
+      if (vehicleFilter !== "all" && t.vehicle_name !== vehicleFilter) return false;
+      if (onlyBusiness && !t.business) return false;
+      if (q && !(t.vehicle_name || "").toLowerCase().includes(q) && !(t.purpose || "").toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [trips, monthFilter, vehicleFilter, onlyBusiness, query]);
+
+  const homeKwhFiltered = useMemo(
+    () => filteredSessions.filter((s) => s.kind === "home").reduce((acc, s) => acc + s.kwh, 0),
+    [filteredSessions],
+  );
+  const businessKmFiltered = useMemo(
+    () => filteredTrips.filter((t) => t.business).reduce((acc, t) => acc + t.distance_km, 0),
+    [filteredTrips],
+  );
+
   const months6 = (history?.months ?? []).slice(0, 6).reverse();
   const maxKwh = Math.max(10, ...months6.map((m) => m.kwh));
 
@@ -41,14 +100,23 @@ export function LedgerPage({ currency, onToast }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Regnskab</h1>
-          <p className="text-sm text-[var(--ink-muted)]">Samlet ladehistorik, kørebog og månedsforbrug</p>
+          <p className="text-sm text-[var(--ink-muted)]">Samlet ladehistorik, elrefusion, kørebog og firmakørsel</p>
         </div>
-        <a
-          href="/api/v2/export/sessions.csv"
-          className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--surface)] border border-[var(--line)] hover:bg-[var(--surface-2)] min-h-[40px] inline-flex items-center gap-1.5"
-        >
-          <Download className="w-4 h-4" /> Eksportér CSV
-        </a>
+        <div className="flex flex-wrap items-center gap-2 no-print">
+          <a
+            href={tab === "sessions" ? "/api/v2/export/sessions.csv" : "/api/v2/export/trips.csv"}
+            className="ev-press px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--surface)] border border-[var(--line)] hover:bg-[var(--surface-2)] min-h-[40px] inline-flex items-center gap-1.5"
+          >
+            <Download className="w-4 h-4" /> {tab === "sessions" ? "Ladninger CSV" : "Kørebog CSV"}
+          </a>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="ev-press px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--surface)] border border-[var(--line)] hover:bg-[var(--surface-2)] min-h-[40px] inline-flex items-center gap-1.5"
+          >
+            <Printer className="w-4 h-4" /> Print / PDF
+          </button>
+        </div>
       </div>
 
       {history && (
@@ -65,11 +133,20 @@ export function LedgerPage({ currency, onToast }: Props) {
             sub={`${history.sessions_count} ladninger i alt`}
             accent="var(--drive)"
           />
-          <MetricCard
-            label="Samlet energi"
-            value={fmtKwh(history.total_kwh)}
-            sub={fmtMoney(history.total_cost, currency)}
-          />
+          {history.refund_enabled ? (
+            <MetricCard
+              label={`Elrefusion (${monthFilter === "all" ? "alle" : monthFilter})`}
+              value={fmtMoney(homeKwhFiltered * history.refund_rate_kr, currency)}
+              sub={`${fmtKwh(homeKwhFiltered)} × ${history.refund_rate_kr.toFixed(2).replace(".", ",")} kr`}
+              accent="var(--charge)"
+            />
+          ) : (
+            <MetricCard
+              label="Samlet energi"
+              value={fmtKwh(history.total_kwh)}
+              sub={fmtMoney(history.total_cost, currency)}
+            />
+          )}
           <MetricCard
             label="Registreret kørsel"
             value={fmtKm(history.total_km)}
@@ -103,33 +180,119 @@ export function LedgerPage({ currency, onToast }: Props) {
         </section>
       )}
 
-      {/* Segmenteret vælger */}
-      <div className="flex items-center gap-1 p-1 rounded-2xl bg-[var(--surface)] border border-[var(--line)] w-fit">
-        <button
-          type="button"
-          onClick={() => setTab("sessions")}
-          className={`px-4 py-2 rounded-xl text-sm font-semibold min-h-[40px] ${
-            tab === "sessions" ? "bg-[var(--surface-2)] text-[var(--ink)]" : "text-[var(--ink-muted)]"
-          }`}
-        >
-          Ladninger ({sessions.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("trips")}
-          className={`px-4 py-2 rounded-xl text-sm font-semibold min-h-[40px] ${
-            tab === "trips" ? "bg-[var(--surface-2)] text-[var(--ink)]" : "text-[var(--ink-muted)]"
-          }`}
-        >
-          Kørebog ({trips.length})
-        </button>
+      {/* Fane + filtre */}
+      <div className="flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex items-center gap-1 p-1 rounded-2xl bg-[var(--surface)] border border-[var(--line)]">
+          <button
+            type="button"
+            onClick={() => setTab("sessions")}
+            className={`ev-press px-4 py-2 rounded-xl text-sm font-semibold min-h-[40px] ${
+              tab === "sessions" ? "bg-[var(--surface-2)] text-[var(--ink)]" : "text-[var(--ink-muted)]"
+            }`}
+          >
+            Ladninger ({filteredSessions.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("trips")}
+            className={`ev-press px-4 py-2 rounded-xl text-sm font-semibold min-h-[40px] ${
+              tab === "trips" ? "bg-[var(--surface-2)] text-[var(--ink)]" : "text-[var(--ink-muted)]"
+            }`}
+          >
+            Kørebog ({filteredTrips.length})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={monthFilter}
+            onChange={(e) => setMonthFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs font-semibold min-h-[40px]"
+          >
+            <option value="all">Alle måneder</option>
+            {months.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+          {vehicleNames.length > 1 && (
+            <select
+              value={vehicleFilter}
+              onChange={(e) => setVehicleFilter(e.target.value)}
+              className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs font-semibold min-h-[40px]"
+            >
+              <option value="all">Alle biler</option>
+              {vehicleNames.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[var(--ink-faint)] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Søg..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="pl-8 pr-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs min-h-[40px] w-36"
+            />
+          </div>
+        </div>
       </div>
+
+      {/* Firmakørsels-opgørelse i Kørebog */}
+      {tab === "trips" && (
+        <section className="ev-panel p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[var(--warn-soft)] text-[var(--warn)] flex items-center justify-center shrink-0">
+              <Briefcase className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold">
+                Firmakørsel: {fmtKm(businessKmFiltered)} · {fmtMoney(businessKmFiltered * businessRate, currency)}
+              </div>
+              <div className="text-xs text-[var(--ink-muted)] tabular">
+                Beregnet med {businessRate.toFixed(2).replace(".", ",")} kr/km (ændres under Indstillinger → Økonomi)
+              </div>
+            </div>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer no-print">
+            <input
+              type="checkbox"
+              checked={onlyBusiness}
+              onChange={(e) => setOnlyBusiness(e.target.checked)}
+              className="w-4 h-4 accent-[var(--warn)]"
+            />
+            Vis kun erhverv
+          </label>
+        </section>
+      )}
+
+      {/* Elrefusions-banner under Ladninger hvis aktiv */}
+      {tab === "sessions" && history?.refund_enabled && (
+        <section className="ev-panel p-4 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[var(--charge-soft)] text-[var(--charge)] flex items-center justify-center shrink-0">
+            <Coins className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-sm font-semibold">
+              Elrefusion for valgt periode: {fmtMoney(homeKwhFiltered * history.refund_rate_kr, currency)}
+            </div>
+            <div className="text-xs text-[var(--ink-muted)] tabular">
+              {fmtKwh(homeKwhFiltered)} hjemmeladning × {history.refund_rate_kr.toFixed(2).replace(".", ",")} kr/kWh
+            </div>
+          </div>
+        </section>
+      )}
 
       {loading ? (
         <div className="ev-panel p-6 text-sm text-[var(--ink-muted)]">Henter regnskab...</div>
       ) : tab === "sessions" ? (
         <div className="space-y-2">
-          {sessions.map((s) => {
+          {filteredSessions.map((s) => {
             const avg = s.kwh > 0.05 ? s.cost / s.kwh : null;
             const dur = fmtDuration(s.started_at, s.ended_at);
             return (
@@ -162,10 +325,10 @@ export function LedgerPage({ currency, onToast }: Props) {
         </div>
       ) : (
         <div className="space-y-2">
-          {trips.map((t) => (
+          {filteredTrips.map((t) => (
             <div key={t.id} className="ev-panel p-3.5 sm:p-4 flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-semibold text-sm">{t.vehicle_name || "Elbil"}</span>
                   <span
                     className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
@@ -176,6 +339,7 @@ export function LedgerPage({ currency, onToast }: Props) {
                   >
                     {t.business ? "Erhverv" : "Privat"}
                   </span>
+                  {t.purpose && <span className="text-xs text-[var(--ink-muted)] truncate">· {t.purpose}</span>}
                 </div>
                 <div className="text-xs text-[var(--ink-muted)] mt-0.5 tabular">
                   {fmtShortDateTime(t.started_at)}
@@ -183,8 +347,21 @@ export function LedgerPage({ currency, onToast }: Props) {
                   {t.outside_temp_c != null ? ` · ${Math.round(t.outside_temp_c)}°C` : ""}
                 </div>
               </div>
-              <div className="flex items-center gap-3 shrink-0">
-                <span className="text-sm font-bold tabular">{fmtKm(t.distance_km)}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="text-right tabular">
+                  <div className="text-sm font-bold">{fmtKm(t.distance_km)}</div>
+                  {t.business && (
+                    <div className="text-[11px] text-[var(--warn)]">{fmtMoney(t.distance_km * businessRate, currency)}</div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditTrip(t)}
+                  className="ev-press p-2 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] min-h-[36px] no-print"
+                  title="Redigér formål og type"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={async () => {
@@ -192,7 +369,7 @@ export function LedgerPage({ currency, onToast }: Props) {
                     setTrips((prev) => prev.map((item) => (item.id === t.id ? { ...item, business: !t.business } : item)));
                     onToast(!t.business ? "Markeret som erhverv" : "Markeret som privat");
                   }}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[36px]"
+                  className="ev-press px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[36px] no-print"
                 >
                   {t.business ? "Privat" : "Erhverv"}
                 </button>
@@ -201,7 +378,80 @@ export function LedgerPage({ currency, onToast }: Props) {
           ))}
         </div>
       )}
+
+      {editTrip && (
+        <EditTripModal
+          trip={editTrip}
+          onClose={() => setEditTrip(null)}
+          onSaved={async (biz, purpose) => {
+            await api.patchTrip(editTrip.id, biz, purpose);
+            setTrips((prev) =>
+              prev.map((item) => (item.id === editTrip.id ? { ...item, business: biz, purpose } : item)),
+            );
+            setEditTrip(null);
+            onToast("Køretur opdateret");
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function EditTripModal({
+  trip,
+  onClose,
+  onSaved,
+}: {
+  trip: Trip;
+  onClose: () => void;
+  onSaved: (business: boolean, purpose: string) => Promise<void>;
+}) {
+  const [business, setBusiness] = useState(trip.business);
+  const [purpose, setPurpose] = useState(trip.purpose || "");
+  const [saving, setSaving] = useState(false);
+
+  return (
+    <ModalSheet open title="Redigér køretur" onClose={onClose}>
+      <div className="space-y-4">
+        <div className="text-xs text-[var(--ink-muted)] tabular">
+          {trip.vehicle_name} · {fmtShortDateTime(trip.started_at)} · {fmtKm(trip.distance_km)}
+        </div>
+        <label className="flex items-center justify-between text-sm font-medium cursor-pointer">
+          <span>Erhvervskørsel</span>
+          <input
+            type="checkbox"
+            checked={business}
+            onChange={(e) => setBusiness(e.target.checked)}
+            className="w-4 h-4 accent-[var(--warn)]"
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="block text-xs font-medium text-[var(--ink-muted)]">Formål / note</span>
+          <input
+            type="text"
+            placeholder="fx Kundebesøg i Aarhus"
+            value={purpose}
+            onChange={(e) => setPurpose(e.target.value)}
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)] text-sm min-h-[42px]"
+          />
+        </label>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={async () => {
+            setSaving(true);
+            try {
+              await onSaved(business, purpose.trim());
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="ev-press w-full py-3 rounded-xl font-semibold text-sm bg-[var(--charge)] text-white min-h-[44px]"
+        >
+          {saving ? "Gemmer..." : "Gem ændringer"}
+        </button>
+      </div>
+    </ModalSheet>
   );
 }
 
