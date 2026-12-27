@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Sliders,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -26,6 +27,7 @@ import {
   type User,
   type Vehicle,
 } from "../api/client";
+import { GuestChargeModal } from "../components/GuestChargeModal";
 import { ModalSheet } from "../components/ModalSheet";
 import { fmtKw, fmtKwh } from "../lib/format";
 
@@ -49,6 +51,7 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
   const [addVehicleOpen, setAddVehicleOpen] = useState(false);
   const [editCharger, setEditCharger] = useState<ChargerConfig | null>(null);
   const [addChargerOpen, setAddChargerOpen] = useState(false);
+  const [guestChargerId, setGuestChargerId] = useState<string | null>(null);
   const [zaptecId, setZaptecId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cmdDone, setCmdDone] = useState<Record<string, "ok" | "err">>({});
@@ -190,7 +193,7 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
                       className="text-xs font-semibold px-2.5 py-1 rounded-full"
                       style={{
@@ -200,6 +203,23 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                     >
                       {tel.online ? "Online" : "Offline"}
                     </span>
+                    {state.guest?.active && state.guest.charger_id === ch.id ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-[var(--charge-soft)] text-[var(--charge)]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[var(--charge)] animate-pulse" />
+                        Gæst: {state.guest.guest_name || "Aktiv"}
+                      </span>
+                    ) : (
+                      isWriter &&
+                      !state.guest?.active && (
+                        <button
+                          type="button"
+                          onClick={() => setGuestChargerId(ch.id)}
+                          className="ev-press px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--charge-soft)] text-[var(--charge)] border border-[var(--charge)]/40 min-h-[34px] inline-flex items-center gap-1"
+                        >
+                          <Users className="w-3.5 h-3.5" /> Gæst
+                        </button>
+                      )
+                    )}
                     {isWriter && isZaptec && (
                       <button
                         type="button"
@@ -387,6 +407,20 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
       </section>
 
       {/* Modals */}
+      <GuestChargeModal
+        open={guestChargerId !== null}
+        chargers={state.chargers}
+        initialChargerId={guestChargerId ?? undefined}
+        priceNow={state.price_now}
+        currency={state.currency}
+        onClose={() => setGuestChargerId(null)}
+        onStarted={(msg) => {
+          onToast(msg);
+          onRefresh();
+        }}
+        onError={(msg) => onToast(msg, true)}
+      />
+
       {editVehicle && (
         <VehicleEditModal
           vehicle={editVehicle}

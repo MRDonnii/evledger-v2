@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Briefcase, Coins, Download, Pencil, Printer, Search } from "lucide-react";
+import { Briefcase, Coins, Download, Pencil, Printer, Search, Users } from "lucide-react";
 import { api, type ChargeSession, type HistoryOverview, type Trip } from "../api/client";
 import { ModalSheet } from "../components/ModalSheet";
 import { fmtDuration, fmtKm, fmtKwh, fmtMoney, fmtPrice, fmtShortDateTime } from "../lib/format";
@@ -62,11 +62,17 @@ export function LedgerPage({ currency, onToast }: Props) {
     return Array.from(set).sort().reverse();
   }, [sessions, trips]);
 
+  const hasGuestSessions = useMemo(() => sessions.some((s) => s.kind === "guest"), [sessions]);
+
   const filteredSessions = useMemo(() => {
     const q = query.trim().toLowerCase();
     return sessions.filter((s) => {
       if (monthFilter !== "all" && !s.started_at.startsWith(monthFilter)) return false;
-      if (vehicleFilter !== "all" && s.vehicle_name !== vehicleFilter) return false;
+      if (vehicleFilter === "__guest__") {
+        if (s.kind !== "guest") return false;
+      } else if (vehicleFilter !== "all" && s.vehicle_name !== vehicleFilter) {
+        return false;
+      }
       if (q && !(s.vehicle_name || "").toLowerCase().includes(q) && !(s.location_name || "").toLowerCase().includes(q)) return false;
       return true;
     });
@@ -76,7 +82,7 @@ export function LedgerPage({ currency, onToast }: Props) {
     const q = query.trim().toLowerCase();
     return trips.filter((t) => {
       if (monthFilter !== "all" && !t.started_at.startsWith(monthFilter)) return false;
-      if (vehicleFilter !== "all" && t.vehicle_name !== vehicleFilter) return false;
+      if (vehicleFilter !== "all" && vehicleFilter !== "__guest__" && t.vehicle_name !== vehicleFilter) return false;
       if (onlyBusiness && !t.business) return false;
       if (q && !(t.vehicle_name || "").toLowerCase().includes(q) && !(t.purpose || "").toLowerCase().includes(q)) return false;
       return true;
@@ -84,9 +90,17 @@ export function LedgerPage({ currency, onToast }: Props) {
   }, [trips, monthFilter, vehicleFilter, onlyBusiness, query]);
 
   const homeKwhFiltered = useMemo(
-    () => filteredSessions.filter((s) => s.kind === "home").reduce((acc, s) => acc + s.kwh, 0),
+    () => filteredSessions.filter((s) => s.kind === "home" || s.kind === "guest").reduce((acc, s) => acc + s.kwh, 0),
     [filteredSessions],
   );
+  const guestSummaryFiltered = useMemo(() => {
+    const gs = filteredSessions.filter((s) => s.kind === "guest");
+    return {
+      count: gs.length,
+      kwh: gs.reduce((acc, s) => acc + s.kwh, 0),
+      cost: gs.reduce((acc, s) => acc + s.cost, 0),
+    };
+  }, [filteredSessions]);
   const businessKmFiltered = useMemo(
     () => filteredTrips.filter((t) => t.business).reduce((acc, t) => acc + t.distance_km, 0),
     [filteredTrips],
@@ -216,13 +230,14 @@ export function LedgerPage({ currency, onToast }: Props) {
               </option>
             ))}
           </select>
-          {vehicleNames.length > 1 && (
+          {(vehicleNames.length > 1 || hasGuestSessions) && (
             <select
               value={vehicleFilter}
               onChange={(e) => setVehicleFilter(e.target.value)}
               className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs font-semibold min-h-[40px]"
             >
-              <option value="all">Alle biler</option>
+              <option value="all">Alle biler & gæster</option>
+              {hasGuestSessions && <option value="__guest__">Kun gæsteladninger</option>}
               {vehicleNames.map((n) => (
                 <option key={n} value={n}>
                   {n}
@@ -282,9 +297,36 @@ export function LedgerPage({ currency, onToast }: Props) {
               Elrefusion for valgt periode: {fmtMoney(homeKwhFiltered * history.refund_rate_kr, currency)}
             </div>
             <div className="text-xs text-[var(--ink-muted)] tabular">
-              {fmtKwh(homeKwhFiltered)} hjemmeladning × {history.refund_rate_kr.toFixed(2).replace(".", ",")} kr/kWh
+              {fmtKwh(homeKwhFiltered)} hjemmelader × {history.refund_rate_kr.toFixed(2).replace(".", ",")} kr/kWh
+              {guestSummaryFiltered.count > 0 ? ` (inkl. ${fmtKwh(guestSummaryFiltered.kwh)} gæsteladning)` : ""}
             </div>
           </div>
+        </section>
+      )}
+
+      {/* Gæste-opgørelse hvis der er gæsteladninger i den valgte periode */}
+      {tab === "sessions" && guestSummaryFiltered.count > 0 && (
+        <section className="ev-panel p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[var(--charge-soft)] text-[var(--charge)] flex items-center justify-center shrink-0">
+              <Users className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold">
+                Gæsteladninger: {fmtKwh(guestSummaryFiltered.kwh)} · {fmtMoney(guestSummaryFiltered.cost, currency)}
+              </div>
+              <div className="text-xs text-[var(--ink-muted)] tabular">
+                {guestSummaryFiltered.count} {guestSummaryFiltered.count === 1 ? "session" : "sessioner"} i valgt periode
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVehicleFilter(vehicleFilter === "__guest__" ? "all" : "__guest__")}
+            className="ev-press px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[36px] no-print"
+          >
+            {vehicleFilter === "__guest__" ? "Vis alle" : "Vis kun gæster"}
+          </button>
         </section>
       )}
 
@@ -295,13 +337,21 @@ export function LedgerPage({ currency, onToast }: Props) {
           {filteredSessions.map((s) => {
             const avg = s.kwh > 0.05 ? s.cost / s.kwh : null;
             const dur = fmtDuration(s.started_at, s.ended_at);
+            const isGuest = s.kind === "guest";
             return (
               <div key={s.id} className="ev-panel p-3.5 sm:p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-semibold text-sm">{s.vehicle_name || "Elbil"}</span>
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[var(--drive-soft)] text-[var(--drive)]">
-                      {s.location_name || (s.kind === "home" ? "Hjemme" : "Ude")}
+                    <span className="font-semibold text-sm">{s.vehicle_name || (isGuest ? "Gæstebil" : "Elbil")}</span>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                        isGuest
+                          ? "bg-[var(--charge-soft)] text-[var(--charge)]"
+                          : "bg-[var(--drive-soft)] text-[var(--drive)]"
+                      }`}
+                    >
+                      {isGuest && <Users className="w-3 h-3" />}
+                      {isGuest ? "Gæsteladning" : s.location_name || (s.kind === "home" ? "Hjemme" : "Ude")}
                     </span>
                   </div>
                   <div className="text-xs text-[var(--ink-muted)] mt-0.5 tabular">

@@ -14,10 +14,12 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  Users,
   Zap,
 } from "lucide-react";
 import { api, type ChargeMode, type DashboardState, type VehicleDetails, type VehicleView } from "../api/client";
 import { BatteryRing } from "../components/BatteryRing";
+import { ActiveGuestBanner, GuestChargeModal } from "../components/GuestChargeModal";
 import { ModalSheet } from "../components/ModalSheet";
 import { PricePlanChart } from "../components/PricePlanChart";
 import { TeslaControlCenter, type ControlCmdStatus, type ControlRunOptions } from "../components/TeslaControlCenter";
@@ -66,6 +68,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const [planOpen, setPlanOpen] = useState(false);
   const [tripOpen, setTripOpen] = useState(false);
   const [limitOpen, setLimitOpen] = useState(false);
+  const [guestOpen, setGuestOpen] = useState(false);
+  const [stoppingGuest, setStoppingGuest] = useState(false);
   const [showUnpluggedModes, setShowUnpluggedModes] = useState(false);
 
   const view: VehicleView | undefined =
@@ -119,10 +123,12 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const blocks = view.blocks ?? [];
   const chart = view.chart ?? [];
   const chargerView = state.chargers.find((c) => c.charger.active_vehicle_id === v.id) ?? state.chargers[0];
+  const activeGuest = state.guest?.active ? state.guest : null;
+  const guestOnCharger = Boolean(activeGuest && chargerView && activeGuest.charger_id === chargerView.charger.id);
   const isPlugged =
     v.plugged ||
     v.charging ||
-    (chargerView && !["disconnected", "unknown", "offline"].includes(chargerView.telemetry.state));
+    (!guestOnCharger && chargerView && !["disconnected", "unknown", "offline"].includes(chargerView.telemetry.state));
   const tone = TONE_MAP[view.activity.tone] ?? TONE_MAP.muted;
 
   // Kombinér rigtig telemetri med øjeblikkelig optimistisk status
@@ -255,37 +261,113 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
     }
   };
 
-  const liveKw = Math.max(tel?.charger_power_kw ?? 0, (chargerView?.telemetry.power_w ?? 0) / 1000);
+  const handleStopGuest = async () => {
+    if (armedCmd !== "guest_stop") {
+      setArmedState({ key: "guest_stop", expiresAt: Date.now() + 5000 });
+      return;
+    }
+    setArmedState(null);
+    setStoppingGuest(true);
+    try {
+      const res = await api.stopGuestCharge();
+      const s = res.session;
+      if (s && s.kwh > 0.05) {
+        onToast(`Gæsteladning afsluttet · ${fmtKwh(s.kwh)} (${fmtMoney(s.cost, s.currency || state.currency)})`);
+      } else {
+        onToast("Gæsteladning stoppet");
+      }
+      onRefresh();
+    } catch (e) {
+      onToast((e as Error).message, true);
+    } finally {
+      setStoppingGuest(false);
+    }
+  };
+
+  const liveKw = guestOnCharger
+    ? (tel?.charger_power_kw ?? 0)
+    : Math.max(tel?.charger_power_kw ?? 0, (chargerView?.telemetry.power_w ?? 0) / 1000);
 
   return (
     <div className="space-y-4">
-      {/* Bilskifter når der er flere biler */}
-      {state.vehicles.length > 1 && (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {state.vehicles.map((item) => {
-            const active = item.vehicle.id === v.id;
-            return (
-              <button
-                key={item.vehicle.id}
-                type="button"
-                onClick={() => onSelectVehicle(item.vehicle.id)}
-                className={`ev-press px-3.5 py-2 rounded-full text-sm font-semibold whitespace-nowrap border min-h-[40px] flex items-center gap-2 ${
-                  active
-                    ? "bg-[var(--charge)] text-white border-transparent shadow-sm"
-                    : "bg-[var(--surface)] text-[var(--ink)] border-[var(--line)] hover:bg-[var(--surface-2)]"
-                }`}
-              >
-                <Car className="w-4 h-4" />
-                <span>{item.vehicle.name}</span>
-                {item.vehicle.soc != null && (
-                  <span className={`text-xs tabular ${active ? "text-white/90" : "text-[var(--ink-muted)]"}`}>
-                    {Math.round(item.vehicle.soc)}%
-                  </span>
-                )}
-              </button>
-            );
-          })}
+      {/* Bilskifter + hurtig Gæst-knap */}
+      {(state.vehicles.length > 1 || state.chargers.length > 0) && (
+        <div className="flex items-center justify-between gap-2 overflow-x-auto pb-1">
+          <div className="flex items-center gap-2 min-w-0">
+            {state.vehicles.map((item) => {
+              const active = item.vehicle.id === v.id;
+              return (
+                <button
+                  key={item.vehicle.id}
+                  type="button"
+                  onClick={() => onSelectVehicle(item.vehicle.id)}
+                  className={`ev-press px-3.5 py-2 rounded-full text-sm font-semibold whitespace-nowrap border min-h-[40px] flex items-center gap-2 ${
+                    active
+                      ? "bg-[var(--charge)] text-white border-transparent shadow-sm"
+                      : "bg-[var(--surface)] text-[var(--ink)] border-[var(--line)] hover:bg-[var(--surface-2)]"
+                  }`}
+                >
+                  <Car className="w-4 h-4" />
+                  <span>{item.vehicle.name}</span>
+                  {item.vehicle.soc != null && (
+                    <span className={`text-xs tabular ${active ? "text-white/90" : "text-[var(--ink-muted)]"}`}>
+                      {Math.round(item.vehicle.soc)}%
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {state.chargers.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (activeGuest) {
+                  onToast("Gæsteladning er aktiv — brug Stop-knappen herunder for at afslutte.");
+                } else {
+                  setGuestOpen(true);
+                }
+              }}
+              className={`ev-press px-3.5 py-2 rounded-full text-sm font-semibold whitespace-nowrap border min-h-[40px] flex items-center gap-2 shrink-0 transition-colors ${
+                activeGuest
+                  ? "bg-[var(--charge-soft)] text-[var(--charge)] border-[var(--charge)]/50"
+                  : "bg-[var(--surface)] text-[var(--ink)] border-[var(--line)] hover:border-[var(--charge)]/60 hover:text-[var(--charge)]"
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              <span>
+                {activeGuest
+                  ? activeGuest.guest_name && activeGuest.guest_name.toLowerCase() !== "gæst"
+                    ? `Gæst · ${activeGuest.guest_name}`
+                    : "Gæst"
+                  : "Gæst"}
+              </span>
+              {activeGuest ? (
+                <span className="inline-flex items-center gap-1 text-xs tabular">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--charge)] animate-pulse" />
+                  {activeGuest.power_kw > 0.1 ? fmtKw(activeGuest.power_kw) : "Aktiv"}
+                </span>
+              ) : (
+                <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--charge-soft)] text-[var(--charge)]">
+                  Start
+                </span>
+              )}
+            </button>
+          )}
         </div>
+      )}
+
+      {/* Aktiv gæsteladning-banner (vises øverst så man straks ser kW, kWh, pris og Stop) */}
+      {activeGuest && (
+        <ActiveGuestBanner
+          guest={activeGuest}
+          armed={armedCmd === "guest_stop"}
+          armedSeconds={armedSeconds}
+          armedToken={armedToken}
+          stopping={stoppingGuest}
+          onStopClick={() => void handleStopGuest()}
+        />
       )}
 
       {/* Bil-Hero Cockpit */}
@@ -440,6 +522,15 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
 
       {/* Kontekstuel ladestyring */}
       <section className="ev-panel p-4 sm:p-5">
+        {guestOnCharger && activeGuest && (
+          <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-[var(--charge-soft)] border border-[var(--charge)]/30 text-xs text-[var(--ink)] flex items-center gap-2">
+            <Users className="w-4 h-4 shrink-0 text-[var(--charge)]" />
+            <span>
+              <strong>{activeGuest.charger_name || "Ladeboksen"}</strong> lader i Gæstemode for{" "}
+              <strong>{activeGuest.guest_name || "Gæst"}</strong>. Din bils ladeplan er midlertidigt sat på pause.
+            </span>
+          </div>
+        )}
         {!isPlugged ? (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -450,7 +541,16 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
                   {Math.round(v.target_soc)} % kl. {v.ready_by}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {!activeGuest && state.chargers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setGuestOpen(true)}
+                    className="ev-press px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--charge-soft)] text-[var(--charge)] border border-[var(--charge)]/40 hover:bg-[var(--charge)] hover:text-white min-h-[40px] flex items-center gap-1.5"
+                  >
+                    <Users className="w-3.5 h-3.5" /> Gæsteladning
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setPlanOpen(true)}
@@ -650,6 +750,18 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
             optimisticPatch: { charge_limit_soc: pct },
           });
         }}
+      />
+      <GuestChargeModal
+        open={guestOpen}
+        chargers={state.chargers}
+        priceNow={state.price_now}
+        currency={state.currency}
+        onClose={() => setGuestOpen(false)}
+        onStarted={(msg) => {
+          onToast(msg);
+          onRefresh();
+        }}
+        onError={(msg) => onToast(msg, true)}
       />
     </div>
   );

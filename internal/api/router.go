@@ -80,6 +80,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/v2/chargers/{id}", s.requireWriter(s.handlePatchChargerFull))
 	mux.HandleFunc("DELETE /api/v2/chargers/{id}", s.requireAdmin(s.handleDeleteCharger))
 	mux.HandleFunc("POST /api/v2/chargers/{id}/zaptec/command", s.requireWriter(s.handleV1ZaptecCommand))
+	mux.HandleFunc("POST /api/v2/guest/start", s.requireWriter(s.handleGuestStart))
+	mux.HandleFunc("POST /api/v2/guest/stop", s.requireWriter(s.handleGuestStop))
 
 	mux.HandleFunc("GET /api/v2/circuits", s.requireAuth(s.handleListCircuits))
 	mux.HandleFunc("POST /api/v2/circuits", s.requireAdmin(s.handleCreateCircuit))
@@ -598,9 +600,12 @@ func (s *Server) handleExportSessionsCSV(w http.ResponseWriter, _ *http.Request,
 		}
 		loc := item.LocationName
 		if loc == "" {
-			if item.Kind == "home" {
+			switch item.Kind {
+			case "home":
 				loc = "Hjemme"
-			} else {
+			case "guest":
+				loc = "Gæst"
+			default:
 				loc = item.Kind
 			}
 		}
@@ -793,6 +798,29 @@ func (s *Server) handleDeleteVehicleModel3D(w http.ResponseWriter, r *http.Reque
 	}
 	_ = os.Remove(filepath.Join(s.uploadsDir, "veh_"+id+".glb"))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGuestStart(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	var body engine.GuestStartRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "ugyldigt JSON-format")
+		return
+	}
+	gs, err := s.eng.StartGuestCharge(r.Context(), body, u.Username)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "guest": gs})
+}
+
+func (s *Server) handleGuestStop(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	sess, err := s.eng.StopGuestCharge(r.Context(), u.Username, "stoppet af "+u.Username)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": sess})
 }
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {

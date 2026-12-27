@@ -437,6 +437,25 @@ type SiteSummary struct {
 	SurplusW       float64 `json:"surplus_w"`
 }
 
+// GuestChargeState beskriver en aktiv gæsteladning på en ladeboks (separat fra ejerens biler og regnskab).
+type GuestChargeState struct {
+	Active           bool     `json:"active"`
+	ChargerID        string   `json:"charger_id,omitempty"`
+	ChargerName      string   `json:"charger_name,omitempty"`
+	GuestName        string   `json:"guest_name,omitempty"`
+	StartedAt        string   `json:"started_at,omitempty"`
+	StartedBy        string   `json:"started_by,omitempty"`
+	Amps             int      `json:"amps,omitempty"`
+	MaxKwh           *float64 `json:"max_kwh,omitempty"`
+	PriceOverride    *float64 `json:"price_override,omitempty"`
+	AutoStopOnUnplug bool     `json:"auto_stop_on_unplug"`
+	KwhDelivered     float64  `json:"kwh_delivered"`
+	CostAccrued      float64  `json:"cost_accrued"`
+	Currency         string   `json:"currency,omitempty"`
+	PowerKw          float64  `json:"power_kw"`
+	SeenPlugged      bool     `json:"-"`
+}
+
 // DashboardState er den komplette, versionsstyrede v2 API-kontrakt (/api/v2/state).
 type DashboardState struct {
 	Version        string         `json:"version"`
@@ -451,7 +470,8 @@ type DashboardState struct {
 	HAConnected    bool           `json:"ha_connected"`
 	OCPPPort       int            `json:"ocpp_port"`
 	OCPPConnected  []string       `json:"ocpp_connected"`
-	Site           SiteSummary    `json:"site"`
+	Site           SiteSummary       `json:"site"`
+	Guest          *GuestChargeState `json:"guest,omitempty"`
 	Vehicles       []VehicleView  `json:"vehicles"`
 	Chargers       []ChargerView  `json:"chargers"`
 	Checks         []CheckFinding `json:"checks"`

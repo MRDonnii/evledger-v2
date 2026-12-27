@@ -65,6 +65,7 @@ func NewSessionTracker() *SessionTracker {
 }
 
 // ObserveCharger opdaterer igangværende ladning, akkumulerer kWh * aktuel elpris og gemmer afsluttede sessioner.
+// Hvis guestLabel er sat, registreres sessionen som "guest" (aldrig blandet med ejerens bil).
 // Returnerer en færdig session (hvis én lige afsluttede) så notifikation kan sendes.
 func (st *SessionTracker) ObserveCharger(
 	db *store.DB,
@@ -76,6 +77,7 @@ func (st *SessionTracker) ObserveCharger(
 	priceNow *float64,
 	currency string,
 	dryRun bool,
+	guestLabel ...string,
 ) *domain.ChargeSession {
 	if dryRun || !tel.Online {
 		return nil
@@ -83,12 +85,18 @@ func (st *SessionTracker) ObserveCharger(
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	gName := ""
+	if len(guestLabel) > 0 {
+		gName = strings.TrimSpace(guestLabel[0])
+	}
+	isGuest := gName != "" || veh == nil
+
 	cur := st.charges[ch.ID]
 	isCharging := tel.State == domain.ChargerCharging && tel.PowerW >= 100.0
 	isDisconnected := tel.State == domain.ChargerDisconnected
 
-	// Lær reel ladeeffekt pr. SoC-bånd (med core.LearnRate så forvarmning aldrig forgifter indlæringen)
-	if isCharging && veh != nil && veh.Soc != nil && tel.PowerW >= 2000.0 {
+	// Lær kun reel ladeeffekt for kendte biler (aldrig gæstebiler)
+	if !isGuest && isCharging && veh != nil && veh.Soc != nil && tel.PowerW >= 2000.0 {
 		kw := tel.PowerW / 1000.0
 		nomKw := core.NominalPowerKw(ch.MaxCurrentA, ch.Phases)
 		band := core.RateBandIndex(*veh.Soc)
@@ -100,6 +108,16 @@ func (st *SessionTracker) ObserveCharger(
 			if updated, ok := core.LearnRate(existing, *veh.Soc, kw, nomKw, false, true); ok && updated != nil {
 				_ = db.SaveLearnedRate(veh.ID, *updated)
 			}
+		}
+	}
+
+	// Skiftede til/fra gæsteladning på samme boks -> afslut evt. gammel session rent først
+	if cur != nil && ((cur.VehicleID == "") != isGuest) {
+		finished := st.finalizeChargeLocked(db, cur, now)
+		delete(st.charges, ch.ID)
+		cur = nil
+		if finished != nil {
+			return finished
 		}
 	}
 
@@ -116,8 +134,11 @@ func (st *SessionTracker) ObserveCharger(
 	if isCharging {
 		if cur == nil {
 			vid, vname := "", "Gæstebil"
+			if gName != "" && !strings.EqualFold(gName, "gæst") {
+				vname = "Gæst · " + gName
+			}
 			var startSoc *float64
-			if veh != nil {
+			if !isGuest && veh != nil {
 				vid = veh.ID
 				vname = veh.Name
 				if veh.Soc != nil {
@@ -156,7 +177,7 @@ func (st *SessionTracker) ObserveCharger(
 					cur.Cost += deltaKwh * (*priceNow)
 				}
 			}
-			if veh != nil && veh.Soc != nil {
+			if !isGuest && veh != nil && veh.Soc != nil {
 				s := *veh.Soc
 				if cur.StartSoc == nil {
 					cur.StartSoc = &s
@@ -175,7 +196,7 @@ func (st *SessionTracker) ObserveCharger(
 
 	// Ikke længere aktiv ladning: afslut ved frakobling eller efter 35 min uden ladning (efter opdateret slut-SoC)
 	if cur != nil {
-		if veh != nil && veh.Soc != nil {
+		if !isGuest && veh != nil && veh.Soc != nil {
 			s := *veh.Soc
 			cur.EndSoc = &s
 		}
@@ -186,6 +207,30 @@ func (st *SessionTracker) ObserveCharger(
 		}
 	}
 	return nil
+}
+
+// ActiveStats returnerer løbende leverede kWh og pris for en igangværende session på ladeboksen.
+func (st *SessionTracker) ActiveStats(chargerID string) (kwh float64, cost float64, active bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cur := st.charges[chargerID]
+	if cur == nil {
+		return 0, 0, false
+	}
+	return math.Round(cur.Kwh*1000) / 1000, math.Round(cur.Cost*100) / 100, true
+}
+
+// ForceFinalizeCharger afslutter straks en igangværende session på en ladeboks (fx ved manuelt stop af gæsteladning).
+func (st *SessionTracker) ForceFinalizeCharger(db *store.DB, chargerID string, now time.Time) *domain.ChargeSession {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cur := st.charges[chargerID]
+	if cur == nil {
+		return nil
+	}
+	finished := st.finalizeChargeLocked(db, cur, now)
+	delete(st.charges, chargerID)
+	return finished
 }
 
 func (c *activeCharge) toDomain(ended time.Time) domain.ChargeSession {

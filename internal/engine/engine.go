@@ -16,7 +16,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.8"
+const AppVersion = "2.0.0-beta.9"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -40,6 +40,7 @@ type Engine struct {
 	priceSlots  []domain.PriceSlot
 	priceSource string
 	co2Map      map[int64]float64
+	guest       *domain.GuestChargeState
 	lastState   domain.DashboardState
 	lastShadow  map[string]string
 	subscribers map[chan []byte]struct{}
@@ -57,7 +58,7 @@ func New(db *store.DB, ocpp *drivers.OCPPServer, ocppPort int, mirror *drivers.V
 	if secrets != nil {
 		haURL, haTok = secrets.HA()
 	}
-	return &Engine{
+	e := &Engine{
 		db:          db,
 		ocpp:        ocpp,
 		ocppPort:    ocppPort,
@@ -78,6 +79,8 @@ func New(db *store.DB, ocpp *drivers.OCPPServer, ocppPort int, mirror *drivers.V
 		subscribers: make(map[chan []byte]struct{}),
 		tickCh:      make(chan struct{}, 1),
 	}
+	e.guest = e.loadGuestState()
+	return e
 }
 
 func (e *Engine) Start(ctx context.Context) {
@@ -664,57 +667,64 @@ func (e *Engine) Tick(ctx context.Context) {
 			})
 		}
 
-		ctrl := e.controllerFor(ch.ID)
-		v, hasVeh := vehByID[ch.ActiveVehicleID]
-		if !hasVeh && len(vehicles) > 0 {
-			v = vehicles[0]
-			hasVeh = true
-		}
-
-		var vehPtr *domain.Vehicle
-		if hasVeh {
-			vCopy := v
-			vehPtr = &vCopy
-		}
-
-		// Spor aktiv opladning i regnskabet + send evt. "Bilen er færdig"-notifikation
-		if finished := e.sessions.ObserveCharger(e.db, now, ch, tel, zaptecSIDs[ch.ID], vehPtr, priceNow, currency, dryRun); finished != nil && e.ha != nil && e.ha.Configured() {
-			msg := fmt.Sprintf("%.1f kWh · %.2f %s", finished.Kwh, finished.Cost, finished.Currency)
-			if finished.StartSoc != nil && finished.EndSoc != nil {
-				msg = fmt.Sprintf("%.0f%% → %.0f%% · %s", *finished.StartSoc, *finished.EndSoc, msg)
-			}
-			go e.ha.Notify(context.Background(), settings["notify_targets"], finished.VehicleName+" er færdigladet", msg)
-		}
-
 		var out core.ControlOutput
 		activeVehName := ""
-		if hasVeh {
-			activeVehName = v.Name
-			plan := planByVeh[v.ID]
-			socVal := 50.0
-			if v.Soc != nil {
-				socVal = *v.Soc
+		gs := e.GuestState()
+		isGuestCharger := gs != nil && gs.Active && gs.ChargerID == ch.ID
+
+		if isGuestCharger {
+			out, activeVehName = e.evaluateGuestCharger(ctx, now, ch, tel, zaptecSIDs[ch.ID], priceNow, currency, dryRun)
+		} else {
+			ctrl := e.controllerFor(ch.ID)
+			v, hasVeh := vehByID[ch.ActiveVehicleID]
+			if !hasVeh && len(vehicles) > 0 {
+				v = vehicles[0]
+				hasVeh = true
 			}
-			effTarget := v.TargetSoc
-			if v.SessionTargetSoc != nil {
-				effTarget = *v.SessionTargetSoc
+
+			var vehPtr *domain.Vehicle
+			if hasVeh {
+				vCopy := v
+				vehPtr = &vCopy
 			}
-			out = ctrl.Step(core.ControlInput{
-				Now:           now,
-				ChargerOnline: tel.Online,
-				DataAge:       now.Sub(tel.UpdatedAt),
-				ChargerState:  tel.State,
-				Mode:          v.ChargeMode,
-				WantChargeNow: plan.ChargeNow,
-				TargetReached: socVal >= effTarget-0.5,
-				Soc:           socVal,
-				TargetSoc:     effTarget,
-				CapacityKwh:   v.CapacityKwh,
-				PlanPowerKw:   plan.PowerKw,
-				Deadline:      deadlineByVeh[v.ID],
-				DesiredAmps:   int(math.Round(ch.MaxCurrentA)),
-				CurrentAmps:   int(math.Round(tel.CurrentA)),
-			})
+
+			// Spor aktiv opladning i regnskabet + send evt. "Bilen er færdig"-notifikation
+			if finished := e.sessions.ObserveCharger(e.db, now, ch, tel, zaptecSIDs[ch.ID], vehPtr, priceNow, currency, dryRun); finished != nil && e.ha != nil && e.ha.Configured() {
+				msg := fmt.Sprintf("%.1f kWh · %.2f %s", finished.Kwh, finished.Cost, finished.Currency)
+				if finished.StartSoc != nil && finished.EndSoc != nil {
+					msg = fmt.Sprintf("%.0f%% → %.0f%% · %s", *finished.StartSoc, *finished.EndSoc, msg)
+				}
+				go e.ha.Notify(context.Background(), settings["notify_targets"], finished.VehicleName+" er færdigladet", msg)
+			}
+
+			if hasVeh {
+				activeVehName = v.Name
+				plan := planByVeh[v.ID]
+				socVal := 50.0
+				if v.Soc != nil {
+					socVal = *v.Soc
+				}
+				effTarget := v.TargetSoc
+				if v.SessionTargetSoc != nil {
+					effTarget = *v.SessionTargetSoc
+				}
+				out = ctrl.Step(core.ControlInput{
+					Now:           now,
+					ChargerOnline: tel.Online,
+					DataAge:       now.Sub(tel.UpdatedAt),
+					ChargerState:  tel.State,
+					Mode:          v.ChargeMode,
+					WantChargeNow: plan.ChargeNow,
+					TargetReached: socVal >= effTarget-0.5,
+					Soc:           socVal,
+					TargetSoc:     effTarget,
+					CapacityKwh:   v.CapacityKwh,
+					PlanPowerKw:   plan.PowerKw,
+					Deadline:      deadlineByVeh[v.ID],
+					DesiredAmps:   int(math.Round(ch.MaxCurrentA)),
+					CurrentAmps:   int(math.Round(tel.CurrentA)),
+				})
+			}
 		}
 
 		shadowAction := ""
@@ -731,9 +741,11 @@ func (e *Engine) Tick(ctx context.Context) {
 			} else if govDec.Allowed {
 				err := e.executeChargerCommand(ctx, ch, out.Action, out.TargetAmps)
 				e.governor.Record(ch.ID, out.Action, err == nil)
-				if err == nil && hasVeh {
-					if tc := e.teslaFor(v); tc != nil && tc.Configured() {
-						tc.PollFast(10 * time.Minute)
+				if err == nil && !isGuestCharger {
+					if v, ok := vehByID[ch.ActiveVehicleID]; ok {
+						if tc := e.teslaFor(v); tc != nil && tc.Configured() {
+							tc.PollFast(10 * time.Minute)
+						}
 					}
 				}
 				resStr := "ok"
@@ -812,6 +824,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		OCPPPort:      e.ocppPort,
 		OCPPConnected: ocppConn,
 		Site:          site,
+		Guest:         e.GuestState(),
 		Vehicles:      vehViews,
 		Chargers:      chargerViews,
 		Checks:        checks,

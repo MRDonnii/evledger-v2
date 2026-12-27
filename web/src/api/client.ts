@@ -329,6 +329,23 @@ export interface CheckFinding {
   can_fix: boolean;
 }
 
+export interface GuestChargeState {
+  active: boolean;
+  charger_id?: string;
+  charger_name?: string;
+  guest_name?: string;
+  started_at?: string;
+  started_by?: string;
+  amps?: number;
+  max_kwh?: number | null;
+  price_override?: number | null;
+  auto_stop_on_unplug: boolean;
+  kwh_delivered: number;
+  cost_accrued: number;
+  currency?: string;
+  power_kw: number;
+}
+
 export interface DashboardState {
   version: string;
   updated_at: string;
@@ -352,6 +369,7 @@ export interface DashboardState {
     charger_total_w: number;
     surplus_w: number;
   };
+  guest?: GuestChargeState | null;
   vehicles: VehicleView[];
   chargers: ChargerView[];
   checks: CheckFinding[];
@@ -499,6 +517,22 @@ export const api = {
     req<{ ok: boolean; message?: string }>(`/api/v2/chargers/${encodeURIComponent(id)}/zaptec/command`, {
       method: "POST",
       body: JSON.stringify(value !== undefined ? { command, value } : { command }),
+    }),
+  startGuestCharge: (body: {
+    charger_id?: string;
+    guest_name: string;
+    amps?: number;
+    max_kwh?: number | null;
+    price_override?: number | null;
+    auto_stop_on_unplug?: boolean;
+  }) =>
+    req<{ ok: boolean; guest: GuestChargeState }>("/api/v2/guest/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  stopGuestCharge: () =>
+    req<{ ok: boolean; session?: ChargeSession | null }>("/api/v2/guest/stop", {
+      method: "POST",
     }),
 
   // Sikringsgrupper & Solceller/Målere
