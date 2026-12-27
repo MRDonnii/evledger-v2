@@ -1,0 +1,8 @@
+web/node_modules/
+web/dist/
+!web/dist/.gitkeep
+evledger-bin
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
