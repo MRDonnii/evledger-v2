@@ -71,12 +71,37 @@ interface Props {
 
 // Koordinater fra Tesla-app / tesla-model-extractor: snude mod -Z, venstre/førerside er -X, gulv Y = 0
 const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
-  front_left: { pos: [-3.35, 1.52, -3.55], target: [0, 0.54, 0] },
-  rear_left: { pos: [-3.3, 1.58, 3.6], target: [0, 0.58, 0.1] },
-  front_right: { pos: [3.35, 1.52, -3.55], target: [0, 0.54, 0] },
-  rear_right: { pos: [3.3, 1.58, 3.6], target: [0, 0.58, 0.1] },
-  top: { pos: [0.05, 5.55, 0.45], target: [0, 0.42, 0] },
+  front_left: { pos: [-3.18, 1.32, -3.42], target: [0, 0.56, -0.04] },
+  rear_left: { pos: [-3.15, 1.42, 3.52], target: [0, 0.58, 0.12] },
+  front_right: { pos: [3.18, 1.32, -3.42], target: [0, 0.56, -0.04] },
+  rear_right: { pos: [3.15, 1.42, 3.52], target: [0, 0.58, 0.12] },
+  top: { pos: [0.04, 5.25, 0.35], target: [0, 0.42, 0] },
 };
+
+function isObjectVisible(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+function computeVisibleCarBox(root: THREE.Object3D): THREE.Box3 {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const tmp = new THREE.Box3();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry || !isObjectVisible(obj)) return;
+    if (/projection|floor|shadow|marker|anchor|beam/i.test(obj.name)) return;
+    mesh.geometry.computeBoundingBox();
+    if (!mesh.geometry.boundingBox) return;
+    tmp.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+    if (!tmp.isEmpty()) box.union(tmp);
+  });
+  return box;
+}
 
 type ClosureChannel =
   | "frunk"
@@ -251,7 +276,7 @@ export function Tesla3DViewer({
     renderer.setSize(w, h);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.28;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
@@ -261,7 +286,7 @@ export function Tesla3DViewer({
     scene.environment = defaultEnvRT.texture;
     let studioEnvRT: THREE.WebGLRenderTarget | null = null;
 
-    const camera = new THREE.PerspectiveCamera(36, w / h, 0.08, 60);
+    const camera = new THREE.PerspectiveCamera(35, w / h, 0.08, 60);
     camera.position.set(...CAMERA_PRESETS.front_left.pos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -278,13 +303,13 @@ export function Tesla3DViewer({
     });
 
     // Studio-belysning (blødt toplys + rim-lys der fremhæver Tesla-linjerne)
-    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x111827, 0.72);
+    const hemi = new THREE.HemisphereLight(0xf4f8ff, 0x162032, 0.95);
     scene.add(hemi);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
     keyLight.position.set(-4.5, 7.5, -4.5);
     scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xcbe2ff, 0.75);
-    fillLight.position.set(5.0, 4.0, 4.5);
+    const fillLight = new THREE.DirectionalLight(0xd4e6ff, 0.95);
+    fillLight.position.set(5.0, 4.2, 4.5);
     scene.add(fillLight);
 
     // Blød studio-gulvskygge under hjulene
@@ -371,7 +396,7 @@ export function Tesla3DViewer({
           tex.colorSpace = THREE.SRGBColorSpace;
           studioEnvRT = pmrem.fromEquirectangular(tex);
           scene.environment = studioEnvRT.texture;
-          renderer.toneMappingExposure = 1.05;
+          renderer.toneMappingExposure = 1.32;
           tex.dispose();
         },
         undefined,
@@ -385,6 +410,7 @@ export function Tesla3DViewer({
     const nodeMap = new Map<string, THREE.Object3D>();
     let lightGroups: Record<string, { on: THREE.Object3D[]; off: THREE.Object3D[] }> = {};
     let fallbackHeadlights: THREE.Object3D[] = [];
+    let defrostNodes: THREE.Object3D[] = [];
 
     const loader = new GLTFLoader();
     const draco = new DRACOLoader();
@@ -438,17 +464,28 @@ export function Tesla3DViewer({
             }
           });
 
-          // Normalisér placering og skala (Model 3 længde ≈ 4,72 m, hjul på Y = 0)
-          const box = new THREE.Box3().setFromObject(root);
-          const size = new THREE.Vector3();
-          const center = new THREE.Vector3();
-          box.getSize(size);
-          box.getCenter(center);
-          const maxDim = Math.max(size.x, size.y, size.z, 0.01);
-          const scale = maxDim < 4.1 || maxDim > 5.5 ? 4.72 / maxDim : 1.0;
-          root.scale.setScalar(scale);
-          root.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+          // Normalisér placering og skala UDELUKKENDE ud fra synlige bil-meshes
+          // (ignorerer skjulte lys-projektioner som ellers er 20+ meter lange og krymper bilen!)
+          const box = computeVisibleCarBox(root);
+          if (!box.isEmpty()) {
+            const size = new THREE.Vector3();
+            const center = new THREE.Vector3();
+            box.getSize(size);
+            box.getCenter(center);
+            const maxDim = Math.max(size.x, size.y, size.z, 0.01);
+            const scale = maxDim < 3.8 || maxDim > 5.8 ? 4.72 / maxDim : 1.0;
+            root.scale.setScalar(scale);
+            root.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+          }
           scene.add(root);
+
+          // Find officielle Tesla defrost-ruder (Defrost_Front / Defrost_Rear)
+          defrostNodes = ["Defrost_Front", "Defrost_Rear"]
+            .map((n) => nodeMap.get(n))
+            .filter((o): o is THREE.Object3D => !!o);
+          defrostNodes.forEach((o) => {
+            o.visible = false;
+          });
 
           // Opdater lygtegrupper fra unreal.json (eller find forlygter via navn)
           if (sidecar?.lights) {
@@ -613,6 +650,13 @@ export function Tesla3DViewer({
       } else if (fallbackHeadlights.length > 0) {
         fallbackHeadlights.forEach((o) => {
           o.visible = flashBlink;
+        });
+      }
+
+      // 2b. Teslas officielle forrude-/bagrude-afrimning (Defrost_Front / Defrost_Rear)
+      if (defrostNodes.length > 0) {
+        defrostNodes.forEach((o) => {
+          o.visible = s.defrostOn;
         });
       }
 
@@ -812,7 +856,7 @@ export function Tesla3DViewer({
 
   // === OFFICIEL TESLA-APP .GLB INDLÆST -> 360° INTERAKTIV 3D-VISNING ===
   return (
-    <div className="relative w-full h-[275px] sm:h-[330px] select-none">
+    <div className="relative w-full h-[300px] sm:h-[360px] select-none">
       <div ref={hostRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
       {loadingScene && (
