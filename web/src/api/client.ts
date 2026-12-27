@@ -471,6 +471,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ command, params }),
     }),
+  uploadVehicleModel3D: async (id: string, file: File): Promise<{ ok: boolean; model_url: string; size: number }> => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch(`/api/v2/vehicles/${encodeURIComponent(id)}/model3d`, {
+      method: "POST",
+      credentials: "include",
+      body: fd,
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  },
+  deleteVehicleModel3D: (id: string) =>
+    req<{ ok: boolean }>(`/api/v2/vehicles/${encodeURIComponent(id)}/model3d`, { method: "DELETE" }),
 
   // Ladebokse
   chargers: () => req<ChargerConfig[]>("/api/v2/chargers"),

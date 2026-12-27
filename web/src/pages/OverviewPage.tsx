@@ -345,6 +345,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           armedSeconds={armedSeconds}
           armedToken={armedToken}
           sendingKey={sendingCmd}
+          canUploadModel={v.supports_commands}
+          onToast={onToast}
           onAction={(act) => {
             const detailPatch: Partial<VehicleDetails> | undefined =
               act.cmd === "open_frunk"

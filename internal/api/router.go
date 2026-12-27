@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -69,6 +70,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v2/vehicles/{id}", s.requireAdmin(s.handleDeleteVehicle))
 	mux.HandleFunc("POST /api/v2/vehicles/{id}/command", s.requireWriter(s.handleVehicleCommand))
 	mux.HandleFunc("POST /api/v2/vehicles/{id}/sync", s.requireWriter(s.handleV1VehicleSync))
+	mux.HandleFunc("POST /api/v2/vehicles/{id}/model3d", s.requireAdmin(s.handleUploadVehicleModel3D))
+	mux.HandleFunc("DELETE /api/v2/vehicles/{id}/model3d", s.requireAdmin(s.handleDeleteVehicleModel3D))
 	mux.HandleFunc("PATCH /api/v2/trips/{id}", s.requireWriter(s.handlePatchTrip))
 
 	// Ladebokse, sikringsgrupper & solceller/målere
@@ -726,8 +729,70 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if strings.HasSuffix(strings.ToLower(name), ".glb") {
+		w.Header().Set("Content-Type", "model/gltf-binary")
+	}
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	http.ServeFile(w, r, full)
+}
+
+func (s *Server) handleUploadVehicleModel3D(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	id := filepath.Base(strings.TrimSpace(r.PathValue("id")))
+	if id == "" || id == "." || strings.Contains(id, "..") {
+		writeError(w, http.StatusBadRequest, "ugyldigt bil-id")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 45<<20) // maks 45 MB .glb
+	var data []byte
+	var err error
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		if err = r.ParseMultipartForm(45 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "kunne ikke læse filupload (maks 45 MB)")
+			return
+		}
+		f, _, ferr := r.FormFile("file")
+		if ferr != nil {
+			writeError(w, http.StatusBadRequest, "mangler filfeltet 'file'")
+			return
+		}
+		defer f.Close()
+		data, err = io.ReadAll(f)
+	} else {
+		data, err = io.ReadAll(r.Body)
+	}
+	if err != nil || len(data) < 12 {
+		writeError(w, http.StatusBadRequest, "ugyldig eller tom .glb-fil")
+		return
+	}
+	// Verificér glTF binary magic header ("glTF")
+	if string(data[:4]) != "glTF" {
+		writeError(w, http.StatusBadRequest, "filen er ikke en gyldig binær .glb (glTF) 3D-model")
+		return
+	}
+	if err := os.MkdirAll(s.uploadsDir, 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	dst := filepath.Join(s.uploadsDir, "veh_"+id+".glb")
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"model_url": "/api/uploads/veh_" + id + ".glb",
+		"size":      len(data),
+	})
+}
+
+func (s *Server) handleDeleteVehicleModel3D(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	id := filepath.Base(strings.TrimSpace(r.PathValue("id")))
+	if id == "" || id == "." || strings.Contains(id, "..") {
+		writeError(w, http.StatusBadRequest, "ugyldigt bil-id")
+		return
+	}
+	_ = os.Remove(filepath.Join(s.uploadsDir, "veh_"+id+".glb"))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
