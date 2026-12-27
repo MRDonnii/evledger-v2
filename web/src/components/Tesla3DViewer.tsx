@@ -71,11 +71,11 @@ interface Props {
 
 // Koordinater fra Tesla-app / tesla-model-extractor: snude mod -Z, venstre/førerside er -X, gulv Y = 0
 const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
-  front_left: { pos: [-3.18, 1.32, -3.42], target: [0, 0.56, -0.04] },
-  rear_left: { pos: [-3.15, 1.42, 3.52], target: [0, 0.58, 0.12] },
-  front_right: { pos: [3.18, 1.32, -3.42], target: [0, 0.56, -0.04] },
-  rear_right: { pos: [3.15, 1.42, 3.52], target: [0, 0.58, 0.12] },
-  top: { pos: [0.04, 5.25, 0.35], target: [0, 0.42, 0] },
+  front_left: { pos: [-3.35, 1.4, -3.65], target: [0, 0.56, -0.04] },
+  rear_left: { pos: [-3.65, 1.58, 4.05], target: [0, 0.62, 0.12] },
+  front_right: { pos: [3.35, 1.4, -3.65], target: [0, 0.56, -0.04] },
+  rear_right: { pos: [3.65, 1.58, 4.05], target: [0, 0.62, 0.12] },
+  top: { pos: [0.04, 5.45, 0.35], target: [0, 0.42, 0] },
 };
 
 function isObjectVisible(obj: THREE.Object3D): boolean {
@@ -276,7 +276,7 @@ export function Tesla3DViewer({
     renderer.setSize(w, h);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.28;
+    renderer.toneMappingExposure = 0.96;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
@@ -302,15 +302,18 @@ export function Tesla3DViewer({
       camGoalRef.current.active = false;
     });
 
-    // Studio-belysning (blødt toplys + rim-lys der fremhæver Tesla-linjerne)
-    const hemi = new THREE.HemisphereLight(0xf4f8ff, 0x162032, 0.95);
+    // Studio-belysning (blødt toplys + rim-lys der fremhæver Stealth Grey-linjerne og fælgene)
+    const hemi = new THREE.HemisphereLight(0xeef5ff, 0x1e293b, 0.72);
     scene.add(hemi);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.05);
     keyLight.position.set(-4.5, 7.5, -4.5);
     scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xd4e6ff, 0.95);
+    const fillLight = new THREE.DirectionalLight(0xcbe2ff, 0.75);
     fillLight.position.set(5.0, 4.2, 4.5);
     scene.add(fillLight);
+    const wheelLight = new THREE.DirectionalLight(0x94a3b8, 0.55);
+    wheelLight.position.set(-5.0, 1.0, 0.5);
+    scene.add(wheelLight);
 
     // Blød studio-gulvskygge under hjulene
     const floorTex = makeStudioFloorTexture();
@@ -355,14 +358,17 @@ export function Tesla3DViewer({
     const chargeGlowMat = new THREE.MeshBasicMaterial({
       color: 0x22c55e,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.85,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const chargeGlow = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 16), chargeGlowMat);
-    chargeGlow.position.set(-0.92, 0.78, 1.88);
+    const chargeGlow = new THREE.Mesh(new THREE.SphereGeometry(0.026, 14, 14), chargeGlowMat);
+    chargeGlow.position.set(-0.91, 0.83, 1.88);
     chargeGlow.visible = false;
     scene.add(chargeGlow);
+    const chargeLight = new THREE.PointLight(0x22c55e, 0, 1.4);
+    chargeLight.position.set(-1.05, 0.85, 1.88);
+    scene.add(chargeLight);
 
     const sentryGroup = new THREE.Group();
     const sentryRing = new THREE.Mesh(
@@ -396,7 +402,7 @@ export function Tesla3DViewer({
           tex.colorSpace = THREE.SRGBColorSpace;
           studioEnvRT = pmrem.fromEquirectangular(tex);
           scene.environment = studioEnvRT.texture;
-          renderer.toneMappingExposure = 1.32;
+          renderer.toneMappingExposure = 0.86;
           tex.dispose();
         },
         undefined,
@@ -674,8 +680,13 @@ export function Tesla3DViewer({
 
       chargeGlow.visible = s.isCharging || s.isPlugged;
       if (chargeGlow.visible) {
+        const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.5);
         chargeGlowMat.color.setHex(s.isCharging ? 0x22c55e : 0x38bdf8);
-        chargeGlowMat.opacity = s.isCharging ? 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(elapsed * 4.5)) : 0.4;
+        chargeGlowMat.opacity = s.isCharging ? 0.45 + 0.5 * pulse : 0.45;
+        chargeLight.color.setHex(s.isCharging ? 0x22c55e : 0x38bdf8);
+        chargeLight.intensity = s.isCharging ? 0.6 + 1.2 * pulse : 0.45;
+      } else {
+        chargeLight.intensity = 0;
       }
 
       sentryGroup.visible = s.sentryOn;
