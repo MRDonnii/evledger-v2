@@ -70,6 +70,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const [limitOpen, setLimitOpen] = useState(false);
   const [guestOpen, setGuestOpen] = useState(false);
   const [stoppingGuest, setStoppingGuest] = useState(false);
+  const [moreControlsOpen, setMoreControlsOpen] = useState(false);
   const [showUnpluggedModes, setShowUnpluggedModes] = useState(false);
 
   const view: VehicleView | undefined =
@@ -427,6 +428,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           armedSeconds={armedSeconds}
           armedToken={armedToken}
           sendingKey={sendingCmd}
+          moreOpen={moreControlsOpen}
+          onToggleMore={() => setMoreControlsOpen((o) => !o)}
           onAction={(act) => {
             const detailPatch: Partial<VehicleDetails> | undefined =
               act.cmd === "open_frunk"
@@ -437,9 +440,19 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
                     ? { charge_port_open: true }
                     : act.cmd === "close_charge_port"
                       ? { charge_port_open: false }
-                      : undefined;
+                      : act.cmd === "climate_off"
+                        ? { front_defrost: false, rear_defrost: false, climate_keeper: "off" }
+                        : undefined;
             const optimisticPatch: OptimisticControls | undefined =
-              act.cmd === "lock" ? { locked: true } : act.cmd === "unlock" ? { locked: false } : undefined;
+              act.cmd === "lock"
+                ? { locked: true }
+                : act.cmd === "unlock"
+                  ? { locked: false }
+                  : act.cmd === "climate_on"
+                    ? { climate_on: true }
+                    : act.cmd === "climate_off"
+                      ? { climate_on: false, defrost_on: false }
+                      : undefined;
             void runCommand(act.tileKey, act.cmd, act.okText, {
               sensitive: act.sensitive,
               params: act.params,
@@ -477,8 +490,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
         )}
       </section>
 
-      {/* Komplet Tesla Fleet Bilkontrol-center (hurtigbjælke + 4 fulde Tesla-app faner) */}
-      {v.supports_commands && (
+      {/* Udvidet Tesla Bilkontrol-center — åbnes kun når brugeren trykker "Mere" i knaprækken */}
+      {v.supports_commands && moreControlsOpen && (
         <TeslaControlCenter
           vehicle={v}
           telemetry={tel}
@@ -497,6 +510,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           onRunCommand={(tileKey, cmd, okText, opts) => void runCommand(tileKey, cmd, okText, opts)}
           onWakeSync={() => void runWakeSync()}
           onOpenLimitModal={() => setLimitOpen(true)}
+          onClose={() => setMoreControlsOpen(false)}
         />
       )}
 

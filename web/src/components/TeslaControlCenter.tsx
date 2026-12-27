@@ -66,6 +66,7 @@ interface Props {
   onRunCommand: (tileKey: string, cmd: string, okText: string, opts?: ControlRunOptions) => void;
   onWakeSync: () => void;
   onOpenLimitModal: () => void;
+  onClose?: () => void;
 }
 
 type ControlTab = "climate" | "access" | "charging" | "security";
@@ -96,6 +97,7 @@ export function TeslaControlCenter({
   onRunCommand,
   onWakeSync,
   onOpenLimitModal,
+  onClose,
 }: Props) {
   const [expanded, setExpanded] = useState(true);
   const [activeTab, setActiveTab] = useState<ControlTab>("climate");
@@ -180,14 +182,25 @@ export function TeslaControlCenter({
               v{details.car_version}
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => setExpanded((e) => !e)}
-            className="ev-press inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] text-xs font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)]"
-          >
-            <span>{expanded ? "Skjul fuld styring" : "Fuld Tesla-styring"}</span>
-            {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
+          {onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              className="ev-press inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] text-xs font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)]"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Luk</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setExpanded((e) => !e)}
+              className="ev-press inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] text-xs font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)]"
+            >
+              <span>{expanded ? "Skjul fuld styring" : "Fuld Tesla-styring"}</span>
+              {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          )}
         </div>
       </div>
 

@@ -9,10 +9,12 @@ import {
   Loader2,
   Lock,
   LockOpen,
+  MoreHorizontal,
   PlugZap,
   Snowflake,
   Tent,
   Thermometer,
+  X,
   Zap,
 } from "lucide-react";
 import { api, type Vehicle, type VehicleDetails, type VehicleTelemetry } from "../api/client";
@@ -49,6 +51,8 @@ interface Props {
   armedSeconds: number;
   armedToken: number;
   sendingKey: string | null;
+  moreOpen: boolean;
+  onToggleMore: () => void;
   onAction: (action: HeroCommandAction) => void;
 }
 
@@ -81,6 +85,8 @@ export function TeslaHeroStage({
   armedSeconds,
   armedToken,
   sendingKey,
+  moreOpen,
+  onToggleMore,
   onAction,
 }: Props) {
   const [modelInfo, setModelInfo] = useState<Model3DAssetInfo | null>(null);
@@ -362,12 +368,12 @@ export function TeslaHeroStage({
         </div>
       )}
 
-      {/* 4 rene hurtigknapper med 2-trins bekræftelse (5s nedtælling) */}
+      {/* Original Tesla-app knaprække på én række (Lås · Klima · Ladeport · Frunk · Bagagerum · Mere) med 2-trins 5s bekræftelse */}
       {vehicle.supports_commands && (
-        <div className="px-3 pb-3 pt-2 flex flex-wrap items-center justify-center gap-1.5 border-t border-white/8 bg-black/25">
-          <StageQuickPill
+        <div className="px-2 sm:px-3 py-2.5 grid grid-cols-6 gap-1 sm:gap-2 border-t border-white/8 bg-black/30">
+          <TeslaRowButton
             icon={locked ? Lock : LockOpen}
-            label={armedKey === "stage_lock" ? (locked ? "Bekræft lås op" : "Bekræft lås") : locked ? "Låst" : "Ulåst"}
+            label={armedKey === "stage_lock" ? (locked ? "Lås op?" : "Lås?") : locked ? "Låst" : "Ulåst"}
             active={!locked}
             armed={armedKey === "stage_lock"}
             armedSeconds={armedSeconds}
@@ -383,61 +389,27 @@ export function TeslaHeroStage({
               })
             }
           />
-          <StageQuickPill
-            icon={Car}
-            label={armedKey === "stage_frunk" ? "Bekræft frunk" : frunkOpen ? "Frunk åben" : "Frunk"}
-            active={frunkOpen}
-            armed={armedKey === "stage_frunk"}
+          <TeslaRowButton
+            icon={defrostOn ? Flame : Fan}
+            label={armedKey === "stage_climate" ? (climateOn ? "Sluk?" : "Tænd?") : climateOn ? `${Math.round(driverTemp)}°` : "Klima"}
+            active={climateOn}
+            armed={armedKey === "stage_climate"}
             armedSeconds={armedSeconds}
             armedToken={armedToken}
-            busy={sendingKey === "stage_frunk"}
-            tone="var(--warn)"
+            busy={sendingKey === "stage_climate"}
+            tone={defrostOn ? "#f97316" : "var(--drive)"}
             onClick={() =>
               onAction({
-                tileKey: "stage_frunk",
-                cmd: "open_frunk",
-                okText: "Frunk åbnet",
+                tileKey: "stage_climate",
+                cmd: climateOn ? "climate_off" : "climate_on",
+                okText: climateOn ? "Klima slukket" : "Klima tændt",
                 sensitive: true,
               })
             }
           />
-          <StageQuickPill
-            icon={Car}
-            label={
-              armedKey === "stage_trunk"
-                ? trunkOpen
-                  ? "Bekræft luk"
-                  : "Bekræft åbn"
-                : trunkOpen
-                  ? "Luk bagagerum"
-                  : "Bagagerum"
-            }
-            active={trunkOpen}
-            armed={armedKey === "stage_trunk"}
-            armedSeconds={armedSeconds}
-            armedToken={armedToken}
-            busy={sendingKey === "stage_trunk"}
-            tone="var(--warn)"
-            onClick={() =>
-              onAction({
-                tileKey: "stage_trunk",
-                cmd: "open_trunk",
-                okText: trunkOpen ? "Bagagerum lukkes" : "Bagagerum åbnet",
-                sensitive: true,
-              })
-            }
-          />
-          <StageQuickPill
+          <TeslaRowButton
             icon={PlugZap}
-            label={
-              armedKey === "stage_port"
-                ? chargePortOpen
-                  ? "Bekræft luk"
-                  : "Bekræft åbn"
-                : chargePortOpen
-                  ? "Luk ladeport"
-                  : "Ladeport"
-            }
+            label={armedKey === "stage_port" ? (chargePortOpen ? "Luk?" : "Åbn?") : "Ladeport"}
             active={chargePortOpen}
             armed={armedKey === "stage_port"}
             armedSeconds={armedSeconds}
@@ -453,13 +425,60 @@ export function TeslaHeroStage({
               })
             }
           />
+          <TeslaRowButton
+            icon={Car}
+            label={armedKey === "stage_frunk" ? "Åbn?" : "Frunk"}
+            active={frunkOpen}
+            armed={armedKey === "stage_frunk"}
+            armedSeconds={armedSeconds}
+            armedToken={armedToken}
+            busy={sendingKey === "stage_frunk"}
+            tone="var(--warn)"
+            onClick={() =>
+              onAction({
+                tileKey: "stage_frunk",
+                cmd: "open_frunk",
+                okText: "Frunk åbnet",
+                sensitive: true,
+              })
+            }
+          />
+          <TeslaRowButton
+            icon={Car}
+            label={armedKey === "stage_trunk" ? (trunkOpen ? "Luk?" : "Åbn?") : "Bagklap"}
+            active={trunkOpen}
+            armed={armedKey === "stage_trunk"}
+            armedSeconds={armedSeconds}
+            armedToken={armedToken}
+            busy={sendingKey === "stage_trunk"}
+            tone="var(--warn)"
+            onClick={() =>
+              onAction({
+                tileKey: "stage_trunk",
+                cmd: "open_trunk",
+                okText: trunkOpen ? "Bagagerum lukkes" : "Bagagerum åbnet",
+                sensitive: true,
+              })
+            }
+          />
+          <TeslaRowButton
+            icon={moreOpen ? X : MoreHorizontal}
+            label={moreOpen ? "Luk" : "Mere"}
+            active={moreOpen}
+            armed={false}
+            armedSeconds={0}
+            armedToken={0}
+            busy={false}
+            tone="var(--drive)"
+            onClick={onToggleMore}
+          />
         </div>
       )}
     </div>
   );
 }
 
-function StageQuickPill({
+function TeslaRowButton({
   icon: Icon,
   label,
   active,
@@ -485,26 +504,32 @@ function StageQuickPill({
       type="button"
       disabled={busy}
       onClick={onClick}
-      className={`ev-press relative overflow-hidden px-3 py-1.5 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1.5 min-h-[34px] transition-colors ${
+      className={`ev-press relative overflow-hidden py-2 px-1 rounded-xl border flex flex-col items-center justify-center gap-1 min-h-[58px] transition-colors ${
         armed ? "ev-armed" : ""
       }`}
       style={{
         background: armed
           ? "var(--warn-soft)"
           : active
-            ? `color-mix(in srgb, ${tone} 20%, rgba(15,23,42,0.85))`
-            : "rgba(255,255,255,0.06)",
-        borderColor: armed ? "var(--warn)" : active ? tone : "rgba(255,255,255,0.14)",
-        color: armed ? "var(--warn)" : active ? tone : "#e2e8f0",
+            ? `color-mix(in srgb, ${tone} 18%, rgba(15,23,42,0.8))`
+            : "rgba(255,255,255,0.04)",
+        borderColor: armed ? "var(--warn)" : active ? tone : "rgba(255,255,255,0.08)",
+        color: armed ? "var(--warn)" : active ? tone : "#cbd5e1",
       }}
     >
-      {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : armed ? <Check className="w-3.5 h-3.5" /> : <Icon className="w-3.5 h-3.5" />}
-      <span>{label}</span>
       {armed && armedSeconds > 0 && (
-        <span className="px-1.5 py-0.5 rounded-full bg-[var(--warn)] text-[#090e16] text-[10px] font-extrabold tabular leading-none">
+        <span className="absolute top-1 right-1 px-1 py-0.5 rounded-full bg-[var(--warn)] text-[#090e16] text-[9px] font-extrabold tabular leading-none">
           {armedSeconds}s
         </span>
       )}
+      {busy ? (
+        <Loader2 className="w-4 h-4 sm:w-[18px] sm:h-[18px] animate-spin" />
+      ) : armed ? (
+        <Check className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+      ) : (
+        <Icon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+      )}
+      <span className="text-[10px] sm:text-[11px] font-semibold leading-tight truncate max-w-full">{label}</span>
       {armed && (
         <span
           key={armedToken}
