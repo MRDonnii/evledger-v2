@@ -66,7 +66,7 @@ const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; targ
   rear_left: { pos: [-3.95, 1.86, 4.25], target: [-0.20, 0.58, 0.18] },
   front_right: { pos: [3.85, 1.82, -3.95], target: [0, 0.52, -0.04] },
   rear_right: { pos: [3.95, 1.86, 4.25], target: [0, 0.58, 0.12] },
-  top: { pos: [0.0, 7.55, 0.24], target: [0.0, 0.4, 0.0] },
+  top: { pos: [0.0, 6.95, 0.30], target: [0.0, 0.4, 0.0] },
 };
 
 function fovForAspect(aspect: number): number {
@@ -337,10 +337,11 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
   const stateRef = useRef<Tesla3DState>(state);
   stateRef.current = state;
 
-  const camGoalRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3; active: boolean }>({
+  const camGoalRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3; active: boolean; isTop: boolean }>({
     pos: new THREE.Vector3(...CAMERA_PRESETS.front_left.pos),
     target: new THREE.Vector3(...CAMERA_PRESETS.front_left.target),
     active: false,
+    isTop: false,
   });
 
   const [loadingScene, setLoadingScene] = useState(true);
@@ -353,6 +354,7 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
       pos: new THREE.Vector3(...p.pos),
       target: new THREE.Vector3(...p.target),
       active: true,
+      isTop: cameraPreset === "top",
     };
   }, [cameraPreset, cameraTrigger]);
 
@@ -806,6 +808,7 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
       // Vis 3D-ladestander på stolpe + grønt ladekabel i ladeporten så snart bilen er tilsluttet lader!
       const showCable = s.isPlugged || s.isCharging;
       const isTopCam = camera.position.y > 4.4;
+      floorDisk.visible = !isTopCam;
       chargerRig.group.visible = showCable;
       if (showCable) {
         chargerRig.standGroup.visible = !isTopCam;
@@ -828,11 +831,19 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
       }
 
       if (camGoalRef.current.active) {
-        camera.position.lerp(camGoalRef.current.pos, Math.min(1, dt * 5.2));
-        controls.target.lerp(camGoalRef.current.target, Math.min(1, dt * 5.2));
-        if (camera.position.distanceTo(camGoalRef.current.pos) < 0.03) {
+        if (camGoalRef.current.isTop) {
+          // Lås X=0 øjeblikkeligt i fugleperspektiv så bilen altid står 100 % lodret (0,00° rotation)
+          camera.position.x = 0;
+          controls.target.x = 0;
+        }
+        camera.position.lerp(camGoalRef.current.pos, Math.min(1, dt * 6.5));
+        controls.target.lerp(camGoalRef.current.target, Math.min(1, dt * 6.5));
+        if (camera.position.distanceTo(camGoalRef.current.pos) < 0.0008) {
           camera.position.copy(camGoalRef.current.pos);
           controls.target.copy(camGoalRef.current.target);
+          controls.update();
+          controls.saveState();
+          controls.reset();
           camGoalRef.current.active = false;
         }
       }
