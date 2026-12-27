@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Sliders,
   Trash2,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -700,6 +701,8 @@ function VehicleEditModal({
           <CheckRow label="Forslag om billig opfyldning" checked={nCheap} onChange={setNCheap} />
         </div>
 
+        {isAdmin && <VehicleModel3DSetting vehicleId={vehicle.id} onToast={onToast} />}
+
         <div className="flex flex-wrap gap-2 pt-2">
           <button
             type="button"
@@ -730,6 +733,91 @@ function VehicleEditModal({
         </div>
       </div>
     </ModalSheet>
+  );
+}
+
+function VehicleModel3DSetting({
+  vehicleId,
+  onToast,
+}: {
+  vehicleId: string;
+  onToast: (msg: string, isError?: boolean) => void;
+}) {
+  const [exists, setExists] = useState(false);
+  const [sizeMb, setSizeMb] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = () => {
+    api
+      .getVehicleModel3D(vehicleId)
+      .then((info) => {
+        setExists(Boolean(info.exists));
+        setSizeMb(info.size ? `${(info.size / 1048576).toFixed(1).replace(".", ",")} MB` : null);
+      })
+      .catch(() => setExists(false));
+  };
+
+  useEffect(() => {
+    load();
+  }, [vehicleId]);
+
+  const onFile = async (file?: File) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      await api.uploadVehicleModel3D(vehicleId, file);
+      onToast("3D-model opdateret");
+      load();
+    } catch (e) {
+      onToast((e as Error).message, true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="pt-2 border-t border-[var(--line)] space-y-2">
+      <div className="text-xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">3D-model (Tesla-app .glb / .zip)</div>
+      <div className="ev-subpanel p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="text-[var(--ink-muted)]">
+          {exists ? `Aktiv 3D-model (${sizeMb ?? "indlæst"})` : "Ingen 3D-model uploadet til denne bil"}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <label className="ev-press px-3 py-1.5 rounded-lg font-semibold bg-[var(--surface)] border border-[var(--line)] inline-flex items-center gap-1.5 cursor-pointer">
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+            <span>{exists ? "Udskift" : "Upload .glb/.zip"}</span>
+            <input
+              type="file"
+              accept=".glb,.zip,model/gltf-binary,application/zip"
+              disabled={busy}
+              className="hidden"
+              onChange={(e) => void onFile(e.target.files?.[0])}
+            />
+          </label>
+          {exists && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await api.deleteVehicleModel3D(vehicleId);
+                  onToast("3D-model fjernet");
+                  load();
+                } catch (e) {
+                  onToast((e as Error).message, true);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="ev-press px-2.5 py-1.5 rounded-lg font-semibold text-[var(--danger)] bg-[var(--danger-soft)] inline-flex items-center gap-1"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Fjern
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 

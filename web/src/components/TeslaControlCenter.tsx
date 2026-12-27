@@ -781,6 +781,40 @@ export function TeslaControlCenter({
                   open={Boolean(details.window_fl || details.window_fr || details.window_rl || details.window_rr)}
                 />
               </div>
+
+              {/* Live dæktryk (TPMS) */}
+              {(details.tpms_fl != null || details.tpms_fr != null || details.tpms_rl != null || details.tpms_rr != null) && (
+                <div className="ev-subpanel p-3 space-y-2">
+                  <div className="text-[11px] font-semibold text-[var(--ink-muted)]">Dæktryk (TPMS)</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular">
+                    {(
+                      [
+                        { label: "For venstre", val: details.tpms_fl, warn: details.tpms_warn_fl },
+                        { label: "For højre", val: details.tpms_fr, warn: details.tpms_warn_fr },
+                        { label: "Bag venstre", val: details.tpms_rl, warn: details.tpms_warn_rl },
+                        { label: "Bag højre", val: details.tpms_rr, warn: details.tpms_warn_rr },
+                      ] as const
+                    ).map((t) => {
+                      const col =
+                        t.val == null
+                          ? "var(--ink-faint)"
+                          : t.warn || t.val < 2.45
+                            ? "var(--danger)"
+                            : t.val < 2.65
+                              ? "var(--warn)"
+                              : "var(--charge)";
+                      return (
+                        <div key={t.label} className="px-2.5 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] flex items-center justify-between">
+                          <span className="text-[11px] text-[var(--ink-muted)]">{t.label}</span>
+                          <span className="font-bold" style={{ color: col }}>
+                            {t.val != null ? `${t.val.toFixed(2).replace(".", ",")} bar` : "–"}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

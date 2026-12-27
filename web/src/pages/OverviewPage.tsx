@@ -407,7 +407,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           />
         </div>
 
-        {/* Levende Tesla Hero-scene (3D Studie + Interaktiv Top-Down med døre, bagagerum, frunk, opvarmning, sæder, TPMS) */}
+        {/* Live 360° 3D Tesla-scene */}
         <TeslaHeroStage
           vehicle={v}
           telemetry={tel}
@@ -427,8 +427,6 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           armedSeconds={armedSeconds}
           armedToken={armedToken}
           sendingKey={sendingCmd}
-          canUploadModel={v.supports_commands}
-          onToast={onToast}
           onAction={(act) => {
             const detailPatch: Partial<VehicleDetails> | undefined =
               act.cmd === "open_frunk"
@@ -449,24 +447,6 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
               detailPatch,
             });
           }}
-          onSeatClick={(seat, nextLevel) => {
-            const fieldMap = {
-              fl: "seat_heater_fl",
-              fr: "seat_heater_fr",
-              rl: "seat_heater_rl",
-              rc: "seat_heater_rc",
-              rr: "seat_heater_rr",
-            } as const;
-            void runCommand(`seat_${seat}`, "set_seat_heater", nextLevel === 0 ? "Sædevarme fra" : `Sædevarme trin ${nextLevel}`, {
-              params: { seat, level: nextLevel },
-              detailPatch: { [fieldMap[seat]]: nextLevel } as Partial<VehicleDetails>,
-            });
-          }}
-          onSteeringClick={(nextOn) =>
-            void runCommand("steer", nextOn ? "steering_heater_on" : "steering_heater_off", nextOn ? "Ratvarme til" : "Ratvarme fra", {
-              detailPatch: { steering_wheel_heater: nextOn },
-            })
-          }
         />
 
         {/* Nøgletal-række */}

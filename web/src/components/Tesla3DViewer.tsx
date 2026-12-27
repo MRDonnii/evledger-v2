@@ -5,10 +5,20 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { Box, CheckCircle2, ExternalLink, Loader2, RotateCcw, Sparkles, Trash2, Upload } from "lucide-react";
-import { api } from "../api/client";
+import { Loader2, RotateCcw } from "lucide-react";
 
 export type CameraPreset = "front_left" | "rear_left" | "front_right" | "rear_right" | "top";
+
+export interface Model3DAssetInfo {
+  exists: boolean;
+  size?: number;
+  updated_at?: string;
+  model_url?: string;
+  has_meta?: boolean;
+  meta_url?: string;
+  has_studio?: boolean;
+  studio_url?: string;
+}
 
 export interface Tesla3DState {
   vehicleId: string;
@@ -31,25 +41,8 @@ export interface Tesla3DState {
   defrostOn: boolean;
   isCooling: boolean;
   sentryOn: boolean;
-  seatFL: number;
-  seatFR: number;
-  seatRL: number;
-  seatRC: number;
-  seatRR: number;
-  steeringHeater: boolean;
   flashing: boolean;
   honking: boolean;
-}
-
-interface Model3DInfo {
-  exists: boolean;
-  size?: number;
-  updated_at?: string;
-  model_url?: string;
-  has_meta?: boolean;
-  meta_url?: string;
-  has_studio?: boolean;
-  studio_url?: string;
 }
 
 interface UnrealSidecar {
@@ -60,21 +53,18 @@ interface UnrealSidecar {
 }
 
 interface Props {
+  modelInfo: Model3DAssetInfo;
   state: Tesla3DState;
   cameraPreset: CameraPreset;
   cameraTrigger: number;
-  fallbackImageUrl?: string | null;
-  canUploadModel?: boolean;
-  onModelToast?: (msg: string, isError?: boolean) => void;
-  onCustomModelChange?: (hasCustom: boolean) => void;
 }
 
 // Koordinater fra Tesla-app / tesla-model-extractor: snude mod -Z, venstre/førerside er -X, gulv Y = 0
 const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
-  front_left: { pos: [-3.35, 1.4, -3.65], target: [0, 0.56, -0.04] },
-  rear_left: { pos: [-3.65, 1.58, 4.05], target: [0, 0.62, 0.12] },
-  front_right: { pos: [3.35, 1.4, -3.65], target: [0, 0.56, -0.04] },
-  rear_right: { pos: [3.65, 1.58, 4.05], target: [0, 0.62, 0.12] },
+  front_left: { pos: [-3.32, 1.38, -3.62], target: [0, 0.56, -0.04] },
+  rear_left: { pos: [-3.65, 1.56, 4.02], target: [0, 0.62, 0.12] },
+  front_right: { pos: [3.32, 1.38, -3.62], target: [0, 0.56, -0.04] },
+  rear_right: { pos: [3.65, 1.56, 4.02], target: [0, 0.62, 0.12] },
   top: { pos: [0.04, 5.45, 0.35], target: [0, 0.42, 0] },
 };
 
@@ -194,15 +184,7 @@ interface PivotFallback {
   channel: ClosureChannel;
 }
 
-export function Tesla3DViewer({
-  state,
-  cameraPreset,
-  cameraTrigger,
-  fallbackImageUrl,
-  canUploadModel = false,
-  onModelToast,
-  onCustomModelChange,
-}: Props) {
+export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef<Tesla3DState>(state);
   stateRef.current = state;
@@ -213,33 +195,8 @@ export function Tesla3DViewer({
     active: false,
   });
 
-  const [modelInfo, setModelInfo] = useState<Model3DInfo | null>(null);
-  const [checkingInfo, setCheckingInfo] = useState(true);
-  const [loadingScene, setLoadingScene] = useState(false);
-  const [clipCount, setClipCount] = useState(0);
-  const [uploading, setUploading] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
+  const [loadingScene, setLoadingScene] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // Hent metadata om bilens officielle Tesla-app 3D-model (aldrig 404 i konsollen)
-  const refreshModelInfo = async () => {
-    setCheckingInfo(true);
-    try {
-      const info = await api.getVehicleModel3D(state.vehicleId);
-      setModelInfo(info);
-      onCustomModelChange?.(Boolean(info.exists));
-    } catch {
-      setModelInfo({ exists: false });
-      onCustomModelChange?.(false);
-    } finally {
-      setCheckingInfo(false);
-    }
-  };
-
-  useEffect(() => {
-    void refreshModelInfo();
-  }, [state.vehicleId]);
 
   useEffect(() => {
     if (cameraTrigger <= 0) return;
@@ -251,15 +208,13 @@ export function Tesla3DViewer({
     };
   }, [cameraPreset, cameraTrigger]);
 
-  // Byg WebGL-scenen KUN når en ægte .glb 3D-model fra Tesla-appen er uploadet!
   useEffect(() => {
-    if (!modelInfo?.exists || !modelInfo.model_url) return;
+    if (!modelInfo.exists || !modelInfo.model_url) return;
     const container = hostRef.current;
     if (!container) return;
 
     setLoadingScene(true);
     setLoadError(null);
-    setClipCount(0);
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -276,7 +231,7 @@ export function Tesla3DViewer({
     renderer.setSize(w, h);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.96;
+    renderer.toneMappingExposure = 1.08;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
@@ -302,17 +257,17 @@ export function Tesla3DViewer({
       camGoalRef.current.active = false;
     });
 
-    // Studio-belysning (blødt toplys + rim-lys der fremhæver Stealth Grey-linjerne og fælgene)
-    const hemi = new THREE.HemisphereLight(0xeef5ff, 0x1e293b, 0.72);
+    // Studio-belysning afstemt til original Tesla koksgrå (Stealth Grey / Midnight Silver Metallic)
+    const hemi = new THREE.HemisphereLight(0xf1f5ff, 0x1e293b, 0.85);
     scene.add(hemi);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.05);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
     keyLight.position.set(-4.5, 7.5, -4.5);
     scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xcbe2ff, 0.75);
-    fillLight.position.set(5.0, 4.2, 4.5);
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.85);
+    fillLight.position.set(5.2, 4.5, 4.5);
     scene.add(fillLight);
-    const wheelLight = new THREE.DirectionalLight(0x94a3b8, 0.55);
-    wheelLight.position.set(-5.0, 1.0, 0.5);
+    const wheelLight = new THREE.DirectionalLight(0xcbd5e1, 0.72);
+    wheelLight.position.set(-5.0, 1.1, 0.4);
     scene.add(wheelLight);
 
     // Blød studio-gulvskygge under hjulene
@@ -330,7 +285,7 @@ export function Tesla3DViewer({
     shadowPlane.position.set(0, 0.003, 0);
     scene.add(shadowPlane);
 
-    // Subtile 3D-effekter oven på den rigtige Tesla-model (klima-luftstrøm, lade-glød, Sentry 360° ring)
+    // Klima-luftstrømme i kabinen når varme/køling kører
     const climateGroup = new THREE.Group();
     const climateStreams: { mesh: THREE.Mesh; phase: number; speed: number }[] = [];
     for (let i = 0; i < 6; i++) {
@@ -355,6 +310,7 @@ export function Tesla3DViewer({
     climateGroup.visible = false;
     scene.add(climateGroup);
 
+    // Diskret ladeport-LED og blød grøn refleksion på bagskærmen ved aktiv opladning
     const chargeGlowMat = new THREE.MeshBasicMaterial({
       color: 0x22c55e,
       transparent: true,
@@ -362,14 +318,15 @@ export function Tesla3DViewer({
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const chargeGlow = new THREE.Mesh(new THREE.SphereGeometry(0.026, 14, 14), chargeGlowMat);
+    const chargeGlow = new THREE.Mesh(new THREE.SphereGeometry(0.024, 14, 14), chargeGlowMat);
     chargeGlow.position.set(-0.91, 0.83, 1.88);
     chargeGlow.visible = false;
     scene.add(chargeGlow);
-    const chargeLight = new THREE.PointLight(0x22c55e, 0, 1.4);
+    const chargeLight = new THREE.PointLight(0x22c55e, 0, 1.35);
     chargeLight.position.set(-1.05, 0.85, 1.88);
     scene.add(chargeLight);
 
+    // 360° Sentry-radar på gulvet
     const sentryGroup = new THREE.Group();
     const sentryRing = new THREE.Mesh(
       new THREE.RingGeometry(2.65, 2.74, 72),
@@ -388,7 +345,6 @@ export function Tesla3DViewer({
     sentryGroup.visible = false;
     scene.add(sentryGroup);
 
-    // Indlæs evt. officielt Tesla studio_panorama.png for 100 % ægte Tesla-app refleksioner
     let cancelled = false;
     if (modelInfo.has_studio && modelInfo.studio_url) {
       new THREE.TextureLoader().load(
@@ -402,7 +358,7 @@ export function Tesla3DViewer({
           tex.colorSpace = THREE.SRGBColorSpace;
           studioEnvRT = pmrem.fromEquirectangular(tex);
           scene.environment = studioEnvRT.texture;
-          renderer.toneMappingExposure = 0.86;
+          renderer.toneMappingExposure = 1.08;
           tex.dispose();
         },
         undefined,
@@ -442,7 +398,6 @@ export function Tesla3DViewer({
           if (cancelled) return;
           const root = gltf.scene;
 
-          // Skjul noder som tesla-model-extractor markerede med extras.visible = false eller hidden_nodes
           const hiddenSet = new Set((sidecar?.hidden_nodes ?? []).map((n) => n.toLowerCase()));
           const additiveSet = new Set((sidecar?.additive_materials ?? []).map((n) => n.toLowerCase()));
 
@@ -466,12 +421,37 @@ export function Tesla3DViewer({
                   m.depthWrite = false;
                   m.transparent = true;
                 }
+
+                // Kalibrér Tesla-appens CarPaint tilbage fra Unreal 8x-lysstyrke til original dyb koksgrå (Stealth Grey)
+                const std = m as THREE.MeshStandardMaterial;
+                const isCarPaint =
+                  m.userData?.godot?.kind === "car_paint" ||
+                  m.userData?.paint_brightness != null ||
+                  /^paintskybox$/i.test(m.name || "");
+                if (isCarPaint && std.isMeshStandardMaterial) {
+                  // Original Tesla koksgrå / Stealth Grey (dyb gunmetal charcoal i linear PBR-rum)
+                  std.color.setRGB(0.036, 0.041, 0.049);
+                  std.metalness = 0.84;
+                  std.roughness = 0.16;
+                  std.envMapIntensity = 1.28;
+                  const phys = std as THREE.MeshPhysicalMaterial;
+                  if (phys.isMeshPhysicalMaterial) {
+                    phys.clearcoat = 1.0;
+                    phys.clearcoatRoughness = 0.05;
+                  }
+                  std.needsUpdate = true;
+                } else if (/pinwheel|aero.*wheel/i.test(m.name || "") && std.isMeshStandardMaterial) {
+                  // Satin-grafit 18" Aero-fælge så bladene træder tydeligt frem
+                  std.color.setRGB(0.06, 0.066, 0.076);
+                  std.metalness = 0.72;
+                  std.roughness = 0.34;
+                  std.envMapIntensity = 1.25;
+                  std.needsUpdate = true;
+                }
               }
             }
           });
 
-          // Normalisér placering og skala UDELUKKENDE ud fra synlige bil-meshes
-          // (ignorerer skjulte lys-projektioner som ellers er 20+ meter lange og krymper bilen!)
           const box = computeVisibleCarBox(root);
           if (!box.isEmpty()) {
             const size = new THREE.Vector3();
@@ -485,7 +465,6 @@ export function Tesla3DViewer({
           }
           scene.add(root);
 
-          // Find officielle Tesla defrost-ruder (Defrost_Front / Defrost_Rear)
           defrostNodes = ["Defrost_Front", "Defrost_Rear"]
             .map((n) => nodeMap.get(n))
             .filter((o): o is THREE.Object3D => !!o);
@@ -493,7 +472,6 @@ export function Tesla3DViewer({
             o.visible = false;
           });
 
-          // Opdater lygtegrupper fra unreal.json (eller find forlygter via navn)
           if (sidecar?.lights) {
             for (const [k, g] of Object.entries(sidecar.lights)) {
               const onObjs = (g.on ?? []).map((n) => nodeMap.get(n)).filter((o): o is THREE.Object3D => !!o);
@@ -515,7 +493,6 @@ export function Tesla3DViewer({
             });
           }
 
-          // Bind officielle glTF AnimationClips fra Tesla-appen (AnimationMixer)
           if (gltf.animations && gltf.animations.length > 0) {
             mixer = new THREE.AnimationMixer(root);
             for (const clip of gltf.animations) {
@@ -526,19 +503,18 @@ export function Tesla3DViewer({
               action.clampWhenFinished = true;
               action.play();
               action.paused = true;
-              action.time = 0;
+              const initTarget = channelTarget(ch, stateRef.current);
+              action.time = initTarget * Math.max(clip.duration, 0.001);
               clipBindings.push({
                 channel: ch,
                 action,
                 duration: Math.max(clip.duration, 0.001),
-                progress: 0,
+                progress: initTarget,
               });
             }
             mixer.update(0);
-            setClipCount(clipBindings.length);
           }
 
-          // Fallback for generiske .glb-modeller uden glTF-animationer (roter navngivne pivoter)
           if (clipBindings.length === 0) {
             root.traverse((obj) => {
               const n = obj.name.toLowerCase();
@@ -567,8 +543,6 @@ export function Tesla3DViewer({
         },
       );
     };
-
-    void loadAll();
 
     const channelTarget = (ch: ClosureChannel, s: Tesla3DState): number => {
       switch (ch) {
@@ -599,6 +573,8 @@ export function Tesla3DViewer({
       }
     };
 
+    void loadAll();
+
     let rafId = 0;
     const clock = new THREE.Clock();
 
@@ -608,7 +584,6 @@ export function Tesla3DViewer({
       const elapsed = clock.elapsedTime;
       const s = stateRef.current;
 
-      // 1. Afspil alle officielle Tesla-app glTF-animationer glidende og uafhængigt
       if (mixer && clipBindings.length > 0) {
         let dirty = false;
         for (const b of clipBindings) {
@@ -629,7 +604,6 @@ export function Tesla3DViewer({
         }
       }
 
-      // 2. Forlygte-blink & DRL
       const flashBlink = s.flashing && Math.sin(elapsed * 22) > -0.1;
       const drlActive = flashBlink || s.climateOn || s.isCharging || !s.locked;
       if (Object.keys(lightGroups).length > 0) {
@@ -659,14 +633,12 @@ export function Tesla3DViewer({
         });
       }
 
-      // 2b. Teslas officielle forrude-/bagrude-afrimning (Defrost_Front / Defrost_Rear)
       if (defrostNodes.length > 0) {
         defrostNodes.forEach((o) => {
           o.visible = s.defrostOn;
         });
       }
 
-      // 3. Klima-luftstrøm, lade-puls & Sentry 360° radar
       climateGroup.visible = s.climateOn || s.defrostOn;
       if (climateGroup.visible) {
         const col = s.defrostOn ? 0xf97316 : s.isCooling ? 0x38bdf8 : 0xfb923c;
@@ -684,7 +656,7 @@ export function Tesla3DViewer({
         chargeGlowMat.color.setHex(s.isCharging ? 0x22c55e : 0x38bdf8);
         chargeGlowMat.opacity = s.isCharging ? 0.45 + 0.5 * pulse : 0.45;
         chargeLight.color.setHex(s.isCharging ? 0x22c55e : 0x38bdf8);
-        chargeLight.intensity = s.isCharging ? 0.6 + 1.2 * pulse : 0.45;
+        chargeLight.intensity = s.isCharging ? 0.55 + 1.0 * pulse : 0.4;
       } else {
         chargeLight.intensity = 0;
       }
@@ -694,10 +666,9 @@ export function Tesla3DViewer({
         sentrySweep.rotation.z = -elapsed * 1.45;
       }
 
-      // 4. Glidende kameraskift ved klik på Front/Bag/Højre/Top
       if (camGoalRef.current.active) {
-        camera.position.lerp(camGoalRef.current.pos, Math.min(1, dt * 5.2));
-        controls.target.lerp(camGoalRef.current.target, Math.min(1, dt * 5.2));
+        camera.position.lerp(camGoalRef.current.pos, Math.min(1, dt * 4.8));
+        controls.target.lerp(camGoalRef.current.target, Math.min(1, dt * 4.8));
         if (camera.position.distanceTo(camGoalRef.current.pos) < 0.03) {
           camGoalRef.current.active = false;
         }
@@ -731,217 +702,29 @@ export function Tesla3DViewer({
       shadowTex.dispose();
       renderer.dispose();
     };
-  }, [modelInfo?.exists, modelInfo?.model_url, modelInfo?.meta_url, modelInfo?.studio_url]);
+  }, [modelInfo.exists, modelInfo.model_url, modelInfo.meta_url, modelInfo.studio_url]);
 
-  const handleFile = async (file: File) => {
-    const ln = file.name.toLowerCase();
-    if (!ln.endsWith(".glb") && !ln.endsWith(".zip")) {
-      onModelToast?.("Vælg en .glb-fil eller en .zip-pakke eksporteret fra tesla-model-extractor", true);
-      return;
-    }
-    setUploading(true);
-    try {
-      const res = await api.uploadVehicleModel3D(state.vehicleId, file);
-      const extras = [res.has_meta && "lys/animationer", res.has_studio && "studielys"].filter(Boolean).join(" + ");
-      onModelToast?.(
-        extras
-          ? `Ægte Tesla 3D-model indlæst (${extras})!`
-          : "Ægte Tesla 3D-model (.glb) indlæst!",
-      );
-      await refreshModelInfo();
-    } catch (err) {
-      onModelToast?.((err as Error).message, true);
-    } finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-    }
-  };
-
-  const handleDelete = async () => {
-    setUploading(true);
-    try {
-      await api.deleteVehicleModel3D(state.vehicleId);
-      onModelToast?.("3D-model fjernet");
-      await refreshModelInfo();
-    } catch (err) {
-      onModelToast?.((err as Error).message, true);
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  // === INGEN OFFICIEL TESLA-APP .GLB ENDNU -> VIS RENDYRKET IMPORT-KORT (ALDRIG EN GRIM TEGNING!) ===
-  if (checkingInfo) {
-    return (
-      <div className="h-[270px] sm:h-[325px] flex items-center justify-center gap-2 text-xs text-slate-400">
-        <Loader2 className="w-4 h-4 animate-spin text-sky-400" /> Tjekker Tesla 3D-model…
-      </div>
-    );
-  }
-
-  if (!modelInfo?.exists) {
-    return (
-      <div
-        className={`relative min-h-[280px] sm:min-h-[325px] flex flex-col items-center justify-center p-5 text-center overflow-hidden transition-colors ${
-          dragOver ? "bg-sky-500/15" : ""
-        }`}
-        onDragOver={(e) => {
-          if (!canUploadModel) return;
-          e.preventDefault();
-          setDragOver(true);
-        }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOver(false);
-          const f = e.dataTransfer.files?.[0];
-          if (f && canUploadModel) void handleFile(f);
-        }}
-      >
-        {fallbackImageUrl && (
-          <img
-            src={fallbackImageUrl}
-            alt=""
-            aria-hidden="true"
-            className="absolute inset-0 w-full h-full object-contain opacity-20 blur-[1px] pointer-events-none select-none scale-105"
-          />
-        )}
-        <div className="relative z-10 max-w-md w-full rounded-2xl bg-[#0d131f]/88 backdrop-blur-md border border-white/12 p-4 sm:p-5 space-y-3 shadow-xl">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-400/30">
-            <Box className="w-3.5 h-3.5" /> Ægte 3D-model fra Tesla-appen
-          </div>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            EV Ledger afspiller nu <strong>Teslas egne officielle 3D-modeller og animationer</strong> (alle 4 døre, ruder, frunk,
-            bagklap med gasdæmpere, ladeport, forlygter og studielys) — direkte i 360°.
-          </p>
-          <ol className="text-left text-[11px] text-slate-400 space-y-1.5 bg-black/35 rounded-xl p-3 border border-white/8">
-            <li>
-              <strong className="text-slate-200">1.</strong> Hent det gratis værktøj{" "}
-              <a
-                href="https://github.com/koenhendriks/tesla-model-extractor/releases/latest"
-                target="_blank"
-                rel="noreferrer"
-                className="text-sky-300 underline inline-flex items-center gap-0.5 hover:text-sky-200"
-              >
-                Tesla Model Extractor <ExternalLink className="w-2.5 h-2.5" />
-              </a>{" "}
-              (Mac / Windows / Linux).
-            </li>
-            <li>
-              <strong className="text-slate-200">2.</strong> Åbn din kopi af Tesla Android-appen (<code>.apkm</code> /{" "}
-              <code>.apks</code>), vælg <strong>GLB files</strong> og eksportér din Model 3 i din lakfarve.
-            </li>
-            <li>
-              <strong className="text-slate-200">3.</strong> Upload <code>.glb</code>-filen (eller hele eksportmappen som{" "}
-              <code>.zip</code> inkl. <code>unreal.json</code> og <code>studio_panorama.png</code>) herunder.
-            </li>
-          </ol>
-
-          {canUploadModel && (
-            <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".glb,.zip,model/gltf-binary,application/zip"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleFile(f);
-                }}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-                className="ev-press px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--charge)] text-white inline-flex items-center gap-2 shadow-md disabled:opacity-55 min-h-[40px]"
-              >
-                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                <span>{uploading ? "Uploader 3D-model…" : "Upload Tesla-app .glb eller .zip"}</span>
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // === OFFICIEL TESLA-APP .GLB INDLÆST -> 360° INTERAKTIV 3D-VISNING ===
   return (
-    <div className="relative w-full h-[300px] sm:h-[360px] select-none">
+    <div className="relative w-full h-[305px] sm:h-[365px] select-none">
       <div ref={hostRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
       {loadingScene && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#0d131f]/75 backdrop-blur-sm text-xs text-slate-300 gap-2 z-20">
-          <Loader2 className="w-4 h-4 animate-spin text-sky-400" /> Indlæser officiel Tesla 3D-model…
+        <div className="absolute inset-0 flex items-center justify-center bg-[#0d131f]/70 backdrop-blur-sm text-xs text-slate-300 gap-2 z-20">
+          <Loader2 className="w-4 h-4 animate-spin text-sky-400" /> Indlæser 3D…
         </div>
       )}
 
       {loadError && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0d131f]/90 p-4 text-center text-xs text-red-300 gap-2 z-20">
-          <span>{loadError}</span>
-          {canUploadModel && (
-            <button
-              type="button"
-              onClick={() => void handleDelete()}
-              className="ev-press px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-400/40 text-red-200 font-semibold"
-            >
-              Fjern beskadiget model
-            </button>
-          )}
+        <div className="absolute inset-0 flex items-center justify-center bg-[#0d131f]/90 p-4 text-center text-xs text-red-300 z-20">
+          {loadError}
         </div>
       )}
 
-      {/* Bund-venstre: rotationstip + animationsstatus */}
-      <div className="absolute bottom-2.5 left-3 z-10 pointer-events-none flex items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-black/55 text-slate-300 border border-white/10 backdrop-blur-sm">
-          <RotateCcw className="w-2.5 h-2.5" /> Træk for at rotere 360°
+      <div className="absolute bottom-2.5 left-3 z-10 pointer-events-none">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-black/45 text-slate-400 border border-white/8 backdrop-blur-sm">
+          <RotateCcw className="w-2.5 h-2.5" /> 360°
         </span>
-        {clipCount > 0 && (
-          <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 backdrop-blur-sm">
-            <CheckCircle2 className="w-2.5 h-2.5" /> {clipCount} Tesla-animationer
-          </span>
-        )}
-        {modelInfo.has_studio && (
-          <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-400/30 backdrop-blur-sm">
-            <Sparkles className="w-2.5 h-2.5" /> Studielys
-          </span>
-        )}
       </div>
-
-      {/* Bund-højre: udskift / slet model */}
-      {canUploadModel && (
-        <div className="absolute bottom-2.5 right-3 z-10 flex items-center gap-1.5">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".glb,.zip,model/gltf-binary,application/zip"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleFile(f);
-            }}
-            className="hidden"
-          />
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
-            title="Udskift Tesla-app 3D-model (.glb eller .zip)"
-            className="ev-press inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold bg-black/60 hover:bg-black/80 text-slate-200 border border-white/15 backdrop-blur-sm disabled:opacity-50"
-          >
-            <Upload className="w-3 h-3" />
-            <span>{uploading ? "Uploader…" : "Udskift 3D"}</span>
-          </button>
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => void handleDelete()}
-            title="Fjern uploadet 3D-model"
-            className="ev-press p-1 rounded-lg bg-red-500/20 hover:bg-red-500/35 text-red-300 border border-red-400/35 backdrop-blur-sm disabled:opacity-50"
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
-        </div>
-      )}
     </div>
   );
 }
