@@ -83,6 +83,9 @@ func (s *Server) registerV1Compat(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/export/trips.csv", s.requireAuth(s.handleExportTripsCSV))
 	mux.HandleFunc("POST /api/ha-bridge/push", s.requireWriter(s.handleV1HABridgePush))
 	mux.HandleFunc("POST /api/checks/{id}/fix", s.requireWriter(s.handleV1FixCheck))
+	mux.HandleFunc("GET /api/map/chargers", s.requireAuth(s.handleMapChargers))
+	mux.HandleFunc("POST /api/map/chargers/refresh", s.requireWriter(s.handleMapChargersRefresh))
+	mux.HandleFunc("GET /api/map/trips", s.requireAuth(s.handleMapTrips))
 }
 
 func copenhagenNow() time.Time {

@@ -25,6 +25,7 @@ type Server struct {
 	db         *store.DB
 	auth       *auth.Manager
 	eng        *engine.Engine
+	afirMap    *AfirMapService
 	uploadsDir string
 	backupsDir string
 	webFS      fs.FS
@@ -35,6 +36,7 @@ func New(db *store.DB, authMgr *auth.Manager, eng *engine.Engine, dataDir string
 		db:         db,
 		auth:       authMgr,
 		eng:        eng,
+		afirMap:    newAfirMapService(dataDir),
 		uploadsDir: filepath.Join(dataDir, "uploads"),
 		backupsDir: filepath.Join(dataDir, "backups"),
 		webFS:      webFS,
@@ -61,6 +63,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v2/trips", s.requireAuth(s.handleTrips))
 	mux.HandleFunc("GET /api/v2/history", s.requireAuth(s.handleHistory))
 	mux.HandleFunc("GET /api/v2/logs", s.requireAuth(s.handleLogs))
+	mux.HandleFunc("GET /api/v2/map/chargers", s.requireAuth(s.handleMapChargers))
+	mux.HandleFunc("POST /api/v2/map/chargers/refresh", s.requireWriter(s.handleMapChargersRefresh))
+	mux.HandleFunc("GET /api/v2/map/trips", s.requireAuth(s.handleMapTrips))
 	mux.HandleFunc("GET /api/v2/export/sessions.csv", s.requireAuth(s.handleExportSessionsCSV))
 	mux.HandleFunc("GET /api/v2/export/trips.csv", s.requireAuth(s.handleExportTripsCSV))
 	mux.HandleFunc("GET /api/uploads/{file}", s.handleUploadFile)

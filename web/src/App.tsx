@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { BarChart3, Car, FileText, PlugZap, Settings, Shield, Zap } from "lucide-react";
+import { BarChart3, Car, FileText, MapPin, PlugZap, Settings, Shield, Zap } from "lucide-react";
 import { api, type DashboardState, type User } from "./api/client";
 import { fmtPrice } from "./lib/format";
 import { DevicesPage } from "./pages/DevicesPage";
 import { LedgerPage } from "./pages/LedgerPage";
 import { LogsPage } from "./pages/LogsPage";
+import { MapPage } from "./pages/MapPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
-type Tab = "overview" | "ledger" | "devices" | "logs" | "settings";
+type Tab = "overview" | "map" | "ledger" | "devices" | "logs" | "settings";
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -106,6 +107,7 @@ export function App() {
 
   const navItems: { id: Tab; label: string; icon: typeof Car }[] = [
     { id: "overview", label: "Overblik", icon: Car },
+    { id: "map", label: "Kort", icon: MapPin },
     { id: "ledger", label: "Regnskab", icon: BarChart3 },
     { id: "devices", label: "Ladere", icon: PlugZap },
     { id: "logs", label: "Log", icon: FileText },
@@ -215,6 +217,8 @@ export function App() {
               onToast={showToast}
               onRefresh={() => void refreshState()}
             />
+          ) : tab === "map" ? (
+            <MapPage state={state} selectedVehicleId={selectedVehicleId} onToast={showToast} />
           ) : tab === "ledger" ? (
             <LedgerPage currency={state.currency} onToast={showToast} />
           ) : tab === "devices" ? (
@@ -250,7 +254,7 @@ export function App() {
 
       {/* Mobil bund-navigation med safe-area (ingen backdrop-filter-bug på iOS Safari) */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--surface)] border-t border-[var(--line)] grid grid-cols-5 px-1 pt-1.5"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--surface)] border-t border-[var(--line)] grid grid-cols-6 px-1 pt-1.5"
         style={{ paddingBottom: "calc(0.45rem + env(safe-area-inset-bottom))" }}
       >
         {navItems.map((item) => {

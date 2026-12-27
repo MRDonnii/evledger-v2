@@ -624,4 +624,55 @@ export const api = {
 
   backupList: () => req<BackupFile[]>("/api/v2/backup/list"),
   backupNow: () => req<{ ok: boolean; file: string }>("/api/v2/backup/now", { method: "POST" }),
+
+  mapChargers: (params: { lat: number; lon: number; radius_km?: number; fast_only?: boolean; q?: string; limit?: number }) => {
+    const sp = new URLSearchParams({
+      lat: params.lat.toFixed(5),
+      lon: params.lon.toFixed(5),
+      radius_km: String(params.radius_km ?? 25),
+      fast_only: params.fast_only ? "true" : "false",
+      q: params.q ?? "",
+      limit: String(params.limit ?? 180),
+    });
+    return req<MapChargersResponse>(`/api/v2/map/chargers?${sp.toString()}`);
+  },
+  refreshMapChargers: () =>
+    req<{ ok: boolean }>("/api/v2/map/chargers/refresh", { method: "POST" }),
 };
+
+export interface MapChargerStation {
+  id: string;
+  kind: "supercharger" | "afir" | "osm" | string;
+  name: string;
+  operator?: string;
+  address?: string;
+  lat: number;
+  lon: number;
+  max_kw?: number | null;
+  fast?: boolean;
+  points?: number | null;
+  connectors?: number | null;
+  plugs?: string[];
+  connector_groups?: { type: string; kw?: number; count: number }[];
+  price?: number | null;
+  price_normal?: number | null;
+  price_fast?: number | null;
+  start_fee?: number | null;
+  day_range?: [number, number] | null;
+  feed?: string;
+  distance_km?: number;
+}
+
+export interface MapChargersResponse {
+  stations: MapChargerStation[];
+  total_in_radius: number;
+  center_lat: number;
+  center_lon: number;
+  resolved_place?: string;
+  currency: string;
+  afir?: {
+    sites: number;
+    superchargers: number;
+    loading: boolean;
+  };
+}
