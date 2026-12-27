@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MRDonnii/evledger-v2/internal/domain"
 )
 
 // AfirMapService leverer offentlige danske AFIR-ladestandere (med operatørernes live kr/kWh-priser),
@@ -1537,13 +1539,13 @@ func parseOSMKw(tags map[string]string) float64 {
 
 // HTTP-handlere til /api/map/chargers, /api/v2/map/chargers, /api/map/chargers/refresh og /api/map/trips
 
-func (s *Server) handleMapChargers(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleMapChargers(w http.ResponseWriter, r *http.Request, _ *domain.User) {
 	q := r.URL.Query()
 	lat := parseFloatQuery(q.Get("lat"), 56.15)
 	lon := parseFloatQuery(q.Get("lon"), 10.20)
 	// Hvis klienten sender 0,0, fald tilbage på første bils kendte GPS-position
 	if math.Abs(lat) < 0.05 && math.Abs(lon) < 0.05 {
-		st := s.eng.CurrentState()
+		st := s.eng.State()
 		for _, vv := range st.Vehicles {
 			if vv.Telemetry != nil && vv.Telemetry.Latitude != nil && vv.Telemetry.Longitude != nil {
 				if math.Abs(*vv.Telemetry.Latitude) > 0.1 || math.Abs(*vv.Telemetry.Longitude) > 0.1 {
@@ -1568,7 +1570,7 @@ func (s *Server) handleMapChargers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) handleMapChargersRefresh(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleMapChargersRefresh(w http.ResponseWriter, _ *http.Request, _ *domain.User) {
 	s.afirMap.TriggerRefresh(true)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
@@ -1576,13 +1578,13 @@ func (s *Server) handleMapChargersRefresh(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *Server) handleMapTrips(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleMapTrips(w http.ResponseWriter, r *http.Request, _ *domain.User) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	trips, _ := s.db.ListTrips(limit)
-	st := s.eng.CurrentState()
+	st := s.eng.State()
 	vehicles := make([]map[string]any, 0, len(st.Vehicles))
 	for _, vv := range st.Vehicles {
 		v := vv.Vehicle
