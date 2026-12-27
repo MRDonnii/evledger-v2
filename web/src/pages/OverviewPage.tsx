@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Flame,
@@ -527,6 +528,141 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
             });
           }}
         />
+
+        {/* Originalt Tesla Opladnings-kort når bilen er sat til lader (1:1 som i Tesla-appen: grænse-slider, < 16 A > og Lås ladeport op) */}
+        {isPlugged && (
+          <div className="mb-3 rounded-2xl bg-[#1c1d21]/95 border border-white/[0.08] overflow-hidden">
+            <div className="p-4 space-y-3.5">
+              <div>
+                <div className="text-sm font-semibold text-white flex flex-wrap items-center gap-1.5 tabular">
+                  <span>Opladningsgrænse: {effChargeLimit}%</span>
+                  <span className="text-zinc-500">·</span>
+                  <span className={isActivelyCharging ? "text-emerald-400" : "text-zinc-400"}>
+                    {isActivelyCharging
+                      ? `Lader · ${fmtKw(liveKw)}`
+                      : socPct >= Math.max(1, effChargeLimit - 1)
+                        ? "Opladning fuldført"
+                        : blocks.length > 0
+                          ? `Starter kl. ${fmtTime(blocks[0].start)}`
+                          : "Tilsluttet"}
+                  </span>
+                </div>
+                {(effDetails.charge_energy_added ?? view.charge_report?.kwh ?? 0) >= 0.1 && (
+                  <div className="text-xs text-zinc-400 mt-1 tabular">
+                    {Math.round(effDetails.charge_energy_added ?? view.charge_report?.kwh ?? 0)} kWh tilføjet under sidste opladning
+                  </div>
+                )}
+              </div>
+
+              <input
+                type="range"
+                min={50}
+                max={100}
+                step={1}
+                value={effChargeLimit}
+                onChange={(e) => applyOptimistic({ charge_limit_soc: Number(e.target.value) })}
+                onMouseUp={(e) => {
+                  const pct = Number((e.target as HTMLInputElement).value);
+                  void runCommand("inline_limit", "set_charge_limit", `Opladningsgrænse sat til ${pct}%`, {
+                    params: { percent: pct },
+                    optimisticPatch: { charge_limit_soc: pct },
+                  });
+                }}
+                onTouchEnd={(e) => {
+                  const pct = Number((e.target as HTMLInputElement).value);
+                  void runCommand("inline_limit", "set_charge_limit", `Opladningsgrænse sat til ${pct}%`, {
+                    params: { percent: pct },
+                    optimisticPatch: { charge_limit_soc: pct },
+                  });
+                }}
+                className="w-full accent-emerald-500 cursor-pointer"
+              />
+
+              {/* <  16 A  > Ampere-vælger */}
+              {(() => {
+                const maxA = Math.max(6, effDetails.charging_amps_max ?? chargerView?.charger.max_current ?? 16);
+                const curA = effDetails.charging_amps ?? maxA;
+                return (
+                  <div className="flex items-center justify-between rounded-xl bg-white/[0.07] px-2 min-h-[42px]">
+                    <button
+                      type="button"
+                      disabled={curA <= 5 || sendingCmd != null}
+                      onClick={() => {
+                        const next = Math.max(5, curA - 1);
+                        void runCommand("inline_amps", "set_charging_amps", `Ladestrøm sat til ${next} A`, {
+                          params: { amps: next },
+                          detailPatch: { charging_amps: next },
+                        });
+                      }}
+                      className="ev-press p-2 text-zinc-300 disabled:opacity-30"
+                      aria-label="Sænk ladestrøm"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span className="text-sm font-bold tabular text-white">{curA} A</span>
+                    <button
+                      type="button"
+                      disabled={curA >= maxA || sendingCmd != null}
+                      onClick={() => {
+                        const next = Math.min(maxA, curA + 1);
+                        void runCommand("inline_amps", "set_charging_amps", `Ladestrøm sat til ${next} A`, {
+                          params: { amps: next },
+                          detailPatch: { charging_amps: next },
+                        });
+                      }}
+                      className="ev-press p-2 text-zinc-300 disabled:opacity-30"
+                      aria-label="Hæv ladestrøm"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                void runCommand(
+                  "inline_unlock_port",
+                  isActivelyCharging ? "charge_stop" : "open_charge_port",
+                  isActivelyCharging ? "Opladning stoppet" : "Ladeport låst op",
+                  { sensitive: true },
+                )
+              }
+              className={`ev-press w-full py-3 border-t border-white/[0.07] text-sm font-semibold transition-colors ${
+                armedCmd === "inline_unlock_port"
+                  ? "text-amber-300 bg-amber-500/15"
+                  : "text-zinc-400 hover:text-white hover:bg-white/[0.04]"
+              }`}
+            >
+              {armedCmd === "inline_unlock_port"
+                ? `Tryk igen for at bekræfte (${armedSeconds}s)`
+                : isActivelyCharging
+                  ? "Stop opladning"
+                  : "Lås ladeport op"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                void runCommand("inline_precondition", "climate_on", "Klargøring af bil og batteri startet", {
+                  sensitive: true,
+                  optimisticPatch: { climate_on: true },
+                })
+              }
+              className={`ev-press w-full py-3 border-t border-white/[0.07] text-sm font-semibold transition-colors ${
+                armedCmd === "inline_precondition"
+                  ? "text-amber-300 bg-amber-500/15"
+                  : "text-zinc-400 hover:text-white hover:bg-white/[0.04]"
+              }`}
+            >
+              {armedCmd === "inline_precondition"
+                ? `Bekræft klargøring (${armedSeconds}s)`
+                : "Klargør til hurtig opladning"}
+            </button>
+          </div>
+        )}
 
         {/* Versionsnoter-kort (som i Tesla-appen når car_version kendes) + nøgletal-række */}
         {effDetails.car_version && (
