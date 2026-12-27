@@ -111,6 +111,20 @@ body,
   animation: ev-pulse-ring 1.4s ease-in-out infinite;
 }
 
+@keyframes ev-countdown-shrink {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.ev-countdown-bar {
+  transform-origin: left center;
+  animation: ev-countdown-shrink 5s linear forwards;
+}
+
 @media print {
   aside,
   header,

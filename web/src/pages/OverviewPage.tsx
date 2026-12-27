@@ -54,7 +54,8 @@ interface OptimisticControls {
 export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToast, onRefresh }: Props) {
   const [sendingCmd, setSendingCmd] = useState<string | null>(null);
   const [cmdFeedback, setCmdFeedback] = useState<Record<string, { status: CmdStatus; text?: string }>>({});
-  const [armedCmd, setArmedCmd] = useState<string | null>(null);
+  const [armedState, setArmedState] = useState<{ key: string; expiresAt: number } | null>(null);
+  const [armedSeconds, setArmedSeconds] = useState<number>(0);
   const [optimistic, setOptimistic] = useState<OptimisticControls>({});
   const [optimisticDetails, setOptimisticDetails] = useState<Partial<VehicleDetails>>({});
   const [flashPulse, setFlashPulse] = useState(0);
@@ -77,9 +78,33 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   useEffect(() => {
     setOptimistic({});
     setOptimisticDetails({});
-    setArmedCmd(null);
+    setArmedState(null);
+    setArmedSeconds(0);
     setCmdFeedback({});
   }, [v?.id]);
+
+  // Live nedtælling for bekræftelsesknapper (5 sekunder -> nulstiller automatisk ved 0)
+  useEffect(() => {
+    if (!armedState) {
+      setArmedSeconds(0);
+      return;
+    }
+    const tick = () => {
+      const remMs = armedState.expiresAt - Date.now();
+      if (remMs <= 0) {
+        setArmedState(null);
+        setArmedSeconds(0);
+      } else {
+        setArmedSeconds(Math.ceil(remMs / 1000));
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 150);
+    return () => window.clearInterval(id);
+  }, [armedState]);
+
+  const armedCmd = armedState?.key ?? null;
+  const armedToken = armedState?.expiresAt ?? 0;
 
   if (!view || !v) {
     return (
@@ -172,11 +197,10 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   ) => {
     const sensitive = options?.sensitive ?? false;
     if (sensitive && armedCmd !== tileKey) {
-      setArmedCmd(tileKey);
-      window.setTimeout(() => setArmedCmd((cur) => (cur === tileKey ? null : cur)), 5000);
+      setArmedState({ key: tileKey, expiresAt: Date.now() + 5000 });
       return;
     }
-    setArmedCmd(null);
+    setArmedState(null);
     setSendingCmd(tileKey);
     setTempFeedback(tileKey, "sending", "Sender…");
 
@@ -211,6 +235,11 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   };
 
   const runWakeSync = async () => {
+    if (armedCmd !== "sync") {
+      setArmedState({ key: "sync", expiresAt: Date.now() + 5000 });
+      return;
+    }
+    setArmedState(null);
     setSendingCmd("sync");
     setTempFeedback("sync", "sending", "Vækker…");
     try {
@@ -313,6 +342,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           flashPulse={flashPulse}
           hornPulse={hornPulse}
           armedKey={armedCmd}
+          armedSeconds={armedSeconds}
+          armedToken={armedToken}
           sendingKey={sendingCmd}
           onAction={(act) => {
             const detailPatch: Partial<VehicleDetails> | undefined =
@@ -396,6 +427,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           effChargeLimit={effChargeLimit}
           sendingCmd={sendingCmd}
           armedCmd={armedCmd}
+          armedSeconds={armedSeconds}
+          armedToken={armedToken}
           cmdFeedback={cmdFeedback}
           onRunCommand={(tileKey, cmd, okText, opts) => void runCommand(tileKey, cmd, okText, opts)}
           onWakeSync={() => void runWakeSync()}

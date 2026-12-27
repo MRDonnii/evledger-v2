@@ -60,6 +60,8 @@ interface Props {
   effChargeLimit: number;
   sendingCmd: string | null;
   armedCmd: string | null;
+  armedSeconds: number;
+  armedToken: number;
   cmdFeedback: Record<string, { status: ControlCmdStatus; text?: string }>;
   onRunCommand: (tileKey: string, cmd: string, okText: string, opts?: ControlRunOptions) => void;
   onWakeSync: () => void;
@@ -88,6 +90,8 @@ export function TeslaControlCenter({
   effChargeLimit,
   sendingCmd,
   armedCmd,
+  armedSeconds,
+  armedToken,
   cmdFeedback,
   onRunCommand,
   onWakeSync,
@@ -187,14 +191,16 @@ export function TeslaControlCenter({
         </div>
       </div>
 
-      {/* 7 primære hurtigfliser — altid lige ved hånden */}
+      {/* 7 primære hurtigfliser — alle aktive bil-kommandoer med 2-trins bekræftelse & live 5s nedtælling */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
         <ProControlTile
           icon={effLocked ? Lock : LockOpen}
           title={effLocked ? "Lås op" : "Lås bil"}
-          subtitle={armedCmd === "lock" ? "Tryk igen!" : effLocked ? "Låst" : "Låst op"}
+          subtitle={effLocked ? "Låst" : "Låst op"}
           active={!effLocked}
           armed={armedCmd === "lock"}
+          armedSeconds={armedSeconds}
+          armedToken={armedToken}
           tone={!effLocked ? "var(--warn)" : "var(--charge)"}
           toneSoft={!effLocked ? "var(--warn-soft)" : "var(--charge-soft)"}
           feedback={cmdFeedback["lock"]}
@@ -202,7 +208,7 @@ export function TeslaControlCenter({
           onClick={() =>
             effLocked
               ? onRunCommand("lock", "unlock", "Låst op", { sensitive: true, optimistic: { locked: false } })
-              : onRunCommand("lock", "lock", "Låst", { optimistic: { locked: true } })
+              : onRunCommand("lock", "lock", "Låst", { sensitive: true, optimistic: { locked: true } })
           }
         />
 
@@ -211,12 +217,16 @@ export function TeslaControlCenter({
           title="Klima"
           subtitle={effClimate ? `Tændt · ${effDriverTemp.toFixed(0)}°` : "Slukket"}
           active={effClimate}
+          armed={armedCmd === "climate"}
+          armedSeconds={armedSeconds}
+          armedToken={armedToken}
           tone="var(--drive)"
           toneSoft="var(--drive-soft)"
           feedback={cmdFeedback["climate"]}
           busy={sendingCmd !== null && sendingCmd !== "climate"}
           onClick={() =>
             onRunCommand("climate", effClimate ? "climate_off" : "climate_on", effClimate ? "Slukket" : "Tændt", {
+              sensitive: true,
               optimistic: { climate_on: !effClimate, ...(effClimate ? { defrost_on: false } : {}) },
               detailPatch: effClimate ? { front_defrost: false, rear_defrost: false, climate_keeper: "off" } : undefined,
             })
@@ -228,12 +238,16 @@ export function TeslaControlCenter({
           title="Afrim"
           subtitle={effDefrost ? "Aktiv" : "Fra"}
           active={effDefrost}
+          armed={armedCmd === "defrost"}
+          armedSeconds={armedSeconds}
+          armedToken={armedToken}
           tone="var(--warn)"
           toneSoft="var(--warn-soft)"
           feedback={cmdFeedback["defrost"]}
           busy={sendingCmd !== null && sendingCmd !== "defrost"}
           onClick={() =>
             onRunCommand("defrost", effDefrost ? "defrost_off" : "defrost_on", effDefrost ? "Slukket" : "Afrimer", {
+              sensitive: true,
               optimistic: { defrost_on: !effDefrost, ...(!effDefrost ? { climate_on: true } : {}) },
               detailPatch: { front_defrost: !effDefrost, rear_defrost: !effDefrost },
             })
@@ -245,12 +259,16 @@ export function TeslaControlCenter({
           title="Sentry"
           subtitle={effSentry ? "Aktiv" : "Fra"}
           active={effSentry}
+          armed={armedCmd === "sentry"}
+          armedSeconds={armedSeconds}
+          armedToken={armedToken}
           tone="var(--danger)"
           toneSoft="var(--danger-soft)"
           feedback={cmdFeedback["sentry"]}
           busy={sendingCmd !== null && sendingCmd !== "sentry"}
           onClick={() =>
             onRunCommand("sentry", effSentry ? "sentry_off" : "sentry_on", effSentry ? "Slukket" : "Aktiveret", {
+              sensitive: true,
               optimistic: { sentry_mode: !effSentry },
             })
           }
@@ -273,11 +291,14 @@ export function TeslaControlCenter({
           title="Blink lys"
           subtitle="Find bil"
           active={false}
+          armed={armedCmd === "flash"}
+          armedSeconds={armedSeconds}
+          armedToken={armedToken}
           tone="var(--warn)"
           toneSoft="var(--warn-soft)"
           feedback={cmdFeedback["flash"]}
           busy={sendingCmd !== null && sendingCmd !== "flash"}
-          onClick={() => onRunCommand("flash", "flash", "Blinkede")}
+          onClick={() => onRunCommand("flash", "flash", "Blinkede", { sensitive: true })}
         />
 
         <ProControlTile
@@ -285,6 +306,9 @@ export function TeslaControlCenter({
           title="Opdatér"
           subtitle={telemetry?.awake ? "Vågen" : "Væk bil"}
           active={Boolean(telemetry?.awake)}
+          armed={armedCmd === "sync"}
+          armedSeconds={armedSeconds}
+          armedToken={armedToken}
           tone="var(--drive)"
           toneSoft="var(--drive-soft)"
           feedback={cmdFeedback["sync"]}
@@ -402,12 +426,16 @@ export function TeslaControlCenter({
                     <TogglePill
                       label="Ratvarme"
                       active={Boolean(details.steering_wheel_heater)}
+                      armed={armedCmd === "steer"}
+                      armedSeconds={armedSeconds}
+                      armedToken={armedToken}
                       busy={sendingCmd === "steer"}
                       feedback={cmdFeedback["steer"]}
                       tone="var(--warn)"
                       onClick={() => {
                         const next = !details.steering_wheel_heater;
                         onRunCommand("steer", next ? "steering_heater_on" : "steering_heater_off", next ? "Ratvarme til" : "Ratvarme fra", {
+                          sensitive: true,
                           detailPatch: { steering_wheel_heater: next },
                         });
                       }}
@@ -415,12 +443,16 @@ export function TeslaControlCenter({
                     <TogglePill
                       label="Auto sæder"
                       active={Boolean(details.auto_seat_fl || details.auto_seat_fr)}
+                      armed={armedCmd === "auto_seat"}
+                      armedSeconds={armedSeconds}
+                      armedToken={armedToken}
                       busy={sendingCmd === "auto_seat"}
                       feedback={cmdFeedback["auto_seat"]}
                       tone="var(--drive)"
                       onClick={() => {
                         const next = !(details.auto_seat_fl || details.auto_seat_fr);
                         onRunCommand("auto_seat", "set_auto_seat", next ? "Auto sædevarme til" : "Auto fra", {
+                          sensitive: true,
                           params: { seat: "all", on: next },
                           detailPatch: { auto_seat_fl: next, auto_seat_fr: next },
                         });
@@ -506,6 +538,7 @@ export function TeslaControlCenter({
                       const Icon = m.icon;
                       const active = (details.climate_keeper || "off") === m.id;
                       const key = `keeper_${m.id}`;
+                      const isArmed = armedCmd === key;
                       return (
                         <button
                           key={m.id}
@@ -513,19 +546,28 @@ export function TeslaControlCenter({
                           disabled={sendingCmd !== null && sendingCmd !== key}
                           onClick={() =>
                             onRunCommand(key, "set_climate_keeper", `Klima: ${m.label}`, {
+                              sensitive: true,
                               params: { mode: m.id },
                               optimistic: m.id !== "off" ? { climate_on: true } : undefined,
                               detailPatch: { climate_keeper: m.id },
                             })
                           }
-                          className={`ev-press py-2 px-1.5 rounded-xl border text-[11px] font-semibold flex flex-col items-center gap-1 min-h-[54px] transition-colors ${
-                            active
-                              ? "bg-[var(--drive-soft)] text-[var(--drive)] border-[var(--drive)]/50"
-                              : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
+                          className={`ev-press relative overflow-hidden py-2 px-1.5 rounded-xl border text-[11px] font-semibold flex flex-col items-center gap-1 min-h-[54px] transition-colors ${
+                            isArmed
+                              ? "ev-armed bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn)]"
+                              : active
+                                ? "bg-[var(--drive-soft)] text-[var(--drive)] border-[var(--drive)]/50"
+                                : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
                           }`}
                         >
                           {sendingCmd === key ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Icon className="w-3.5 h-3.5" />}
-                          <span>{m.label}</span>
+                          <span>{isArmed ? `Bekræft ${armedSeconds}s` : m.label}</span>
+                          {isArmed && (
+                            <span
+                              key={armedToken}
+                              className="ev-countdown-bar absolute left-0 right-0 bottom-0 h-[2.5px] bg-[var(--warn)] pointer-events-none"
+                            />
+                          )}
                         </button>
                       );
                     })}
@@ -538,12 +580,16 @@ export function TeslaControlCenter({
                     <TogglePill
                       label="Bioweapon"
                       active={Boolean(details.bioweapon_mode)}
+                      armed={armedCmd === "bioweapon"}
+                      armedSeconds={armedSeconds}
+                      armedToken={armedToken}
                       busy={sendingCmd === "bioweapon"}
                       feedback={cmdFeedback["bioweapon"]}
                       tone="var(--charge)"
                       onClick={() => {
                         const next = !details.bioweapon_mode;
                         onRunCommand("bioweapon", "set_bioweapon", next ? "Bioweapon aktiv" : "Bioweapon fra", {
+                          sensitive: true,
                           params: { on: next },
                           optimistic: next ? { climate_on: true } : undefined,
                           detailPatch: { bioweapon_mode: next },
@@ -561,6 +607,7 @@ export function TeslaControlCenter({
                     ).map((m) => {
                       const active = (details.cabin_overheat || "off") === m.id;
                       const key = `cop_${m.id}`;
+                      const isArmed = armedCmd === key;
                       return (
                         <button
                           key={m.id}
@@ -568,18 +615,27 @@ export function TeslaControlCenter({
                           disabled={sendingCmd !== null && sendingCmd !== key}
                           onClick={() =>
                             onRunCommand(key, "set_cabin_overheat", `Overophedning: ${m.label}`, {
+                              sensitive: true,
                               params: { mode: m.id },
                               detailPatch: { cabin_overheat: m.id },
                             })
                           }
-                          className={`ev-press py-2 px-2 rounded-xl border text-[11px] font-semibold min-h-[40px] inline-flex items-center justify-center gap-1 ${
-                            active
-                              ? "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn)]/45"
-                              : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
+                          className={`ev-press relative overflow-hidden py-2 px-2 rounded-xl border text-[11px] font-semibold min-h-[40px] inline-flex items-center justify-center gap-1 ${
+                            isArmed
+                              ? "ev-armed bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn)]"
+                              : active
+                                ? "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn)]/45"
+                                : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
                           }`}
                         >
                           {sendingCmd === key ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-                          <span>{m.label}</span>
+                          <span>{isArmed ? `Bekræft ${armedSeconds}s` : m.label}</span>
+                          {isArmed && (
+                            <span
+                              key={armedToken}
+                              className="ev-countdown-bar absolute left-0 right-0 bottom-0 h-[2.5px] bg-[var(--warn)] pointer-events-none"
+                            />
+                          )}
                         </button>
                       );
                     })}
@@ -596,9 +652,11 @@ export function TeslaControlCenter({
                 <ProControlTile
                   icon={Car}
                   title="Åbn Frunk"
-                  subtitle={armedCmd === "frunk" ? "Tryk igen!" : details.frunk_open ? "Åben" : "Lukket"}
+                  subtitle={details.frunk_open ? "Åben" : "Lukket"}
                   active={Boolean(details.frunk_open)}
                   armed={armedCmd === "frunk"}
+                  armedSeconds={armedSeconds}
+                  armedToken={armedToken}
                   tone="var(--warn)"
                   toneSoft="var(--warn-soft)"
                   feedback={cmdFeedback["frunk"]}
@@ -616,12 +674,16 @@ export function TeslaControlCenter({
                   title="Bagagerum"
                   subtitle={details.trunk_open ? "Åbent · Luk" : "Lukket · Åbn"}
                   active={Boolean(details.trunk_open)}
+                  armed={armedCmd === "trunk"}
+                  armedSeconds={armedSeconds}
+                  armedToken={armedToken}
                   tone="var(--warn)"
                   toneSoft="var(--warn-soft)"
                   feedback={cmdFeedback["trunk"]}
                   busy={sendingCmd !== null && sendingCmd !== "trunk"}
                   onClick={() =>
                     onRunCommand("trunk", "open_trunk", details.trunk_open ? "Bagagerum lukkes" : "Bagagerum åbnes", {
+                      sensitive: true,
                       detailPatch: { trunk_open: !details.trunk_open },
                     })
                   }
@@ -632,12 +694,16 @@ export function TeslaControlCenter({
                   title="Luft vinduer"
                   subtitle={details.window_fl || details.window_fr ? "Åbne" : "Sæt på klem"}
                   active={Boolean(details.window_fl || details.window_fr || details.window_rl || details.window_rr)}
+                  armed={armedCmd === "vent"}
+                  armedSeconds={armedSeconds}
+                  armedToken={armedToken}
                   tone="var(--drive)"
                   toneSoft="var(--drive-soft)"
                   feedback={cmdFeedback["vent"]}
                   busy={sendingCmd !== null && sendingCmd !== "vent"}
                   onClick={() =>
                     onRunCommand("vent", "vent_windows", "Vinduer luftes", {
+                      sensitive: true,
                       detailPatch: { window_fl: true, window_fr: true, window_rl: true, window_rr: true },
                     })
                   }
@@ -648,12 +714,16 @@ export function TeslaControlCenter({
                   title="Luk vinduer"
                   subtitle="Alle 4 ruder"
                   active={false}
+                  armed={armedCmd === "close_win"}
+                  armedSeconds={armedSeconds}
+                  armedToken={armedToken}
                   tone="var(--charge)"
                   toneSoft="var(--charge-soft)"
                   feedback={cmdFeedback["close_win"]}
                   busy={sendingCmd !== null && sendingCmd !== "close_win"}
                   onClick={() =>
                     onRunCommand("close_win", "close_windows", "Vinduer lukkes", {
+                      sensitive: true,
                       detailPatch: { window_fl: false, window_fr: false, window_rl: false, window_rr: false },
                     })
                   }
@@ -664,6 +734,9 @@ export function TeslaControlCenter({
                   title="Ladeport"
                   subtitle={details.charge_port_open ? "Åben · Luk" : "Lukket · Åbn"}
                   active={Boolean(details.charge_port_open)}
+                  armed={armedCmd === "port"}
+                  armedSeconds={armedSeconds}
+                  armedToken={armedToken}
                   tone="var(--charge)"
                   toneSoft="var(--charge-soft)"
                   feedback={cmdFeedback["port"]}
@@ -673,7 +746,7 @@ export function TeslaControlCenter({
                       "port",
                       details.charge_port_open ? "close_charge_port" : "open_charge_port",
                       details.charge_port_open ? "Ladeport lukket" : "Ladeport åbnet",
-                      { detailPatch: { charge_port_open: !details.charge_port_open } },
+                      { sensitive: true, detailPatch: { charge_port_open: !details.charge_port_open } },
                     )
                   }
                 />
@@ -683,11 +756,14 @@ export function TeslaControlCenter({
                   title="Dyt horn"
                   subtitle="Find bil"
                   active={false}
+                  armed={armedCmd === "honk"}
+                  armedSeconds={armedSeconds}
+                  armedToken={armedToken}
                   tone="var(--warn)"
                   toneSoft="var(--warn-soft)"
                   feedback={cmdFeedback["honk"]}
                   busy={sendingCmd !== null && sendingCmd !== "honk"}
-                  onClick={() => onRunCommand("honk", "honk", "Dyttede")}
+                  onClick={() => onRunCommand("honk", "honk", "Dyttede", { sensitive: true })}
                 />
               </div>
 
@@ -815,30 +891,45 @@ export function TeslaControlCenter({
                   <ActionChipButton
                     busy={sendingCmd === "chg_start"}
                     feedback={cmdFeedback["chg_start"]}
-                    label="Start ladning i bil"
+                    armed={armedCmd === "chg_start"}
+                    armedSeconds={armedSeconds}
+                    armedToken={armedToken}
+                    label={armedCmd === "chg_start" ? "Bekræft start" : "Start ladning i bil"}
                     tone="var(--charge)"
                     icon={<Zap className="w-3.5 h-3.5" />}
-                    onClick={() => onRunCommand("chg_start", "charge_start", "Ladning startet")}
+                    onClick={() => onRunCommand("chg_start", "charge_start", "Ladning startet", { sensitive: true })}
                   />
                   <ActionChipButton
                     busy={sendingCmd === "chg_stop"}
                     feedback={cmdFeedback["chg_stop"]}
-                    label="Stop ladning i bil"
+                    armed={armedCmd === "chg_stop"}
+                    armedSeconds={armedSeconds}
+                    armedToken={armedToken}
+                    label={armedCmd === "chg_stop" ? "Bekræft stop" : "Stop ladning i bil"}
                     tone="var(--warn)"
                     icon={<Power className="w-3.5 h-3.5" />}
-                    onClick={() => onRunCommand("chg_stop", "charge_stop", "Ladning stoppet")}
+                    onClick={() => onRunCommand("chg_stop", "charge_stop", "Ladning stoppet", { sensitive: true })}
                   />
                   <ActionChipButton
                     busy={sendingCmd === "chg_port"}
                     feedback={cmdFeedback["chg_port"]}
-                    label={details.charge_port_open ? "Luk ladeport" : "Åbn ladeport"}
+                    armed={armedCmd === "chg_port"}
+                    armedSeconds={armedSeconds}
+                    armedToken={armedToken}
+                    label={
+                      armedCmd === "chg_port"
+                        ? "Bekræft ladeport"
+                        : details.charge_port_open
+                          ? "Luk ladeport"
+                          : "Åbn ladeport"
+                    }
                     icon={<PlugZap className="w-3.5 h-3.5" />}
                     onClick={() =>
                       onRunCommand(
                         "chg_port",
                         details.charge_port_open ? "close_charge_port" : "open_charge_port",
                         details.charge_port_open ? "Ladeport lukket" : "Ladeport åbnet",
-                        { detailPatch: { charge_port_open: !details.charge_port_open } },
+                        { sensitive: true, detailPatch: { charge_port_open: !details.charge_port_open } },
                       )
                     }
                   />
@@ -893,10 +984,14 @@ export function TeslaControlCenter({
                     <ActionChipButton
                       busy={sendingCmd === "valet"}
                       feedback={cmdFeedback["valet"]}
-                      label={details.valet_mode ? "Slå Valet fra" : "Aktivér Valet"}
+                      armed={armedCmd === "valet"}
+                      armedSeconds={armedSeconds}
+                      armedToken={armedToken}
+                      label={armedCmd === "valet" ? "Bekræft Valet" : details.valet_mode ? "Slå Valet fra" : "Aktivér Valet"}
                       tone={details.valet_mode ? "var(--charge)" : "var(--warn)"}
                       onClick={() =>
                         onRunCommand("valet", "set_valet", details.valet_mode ? "Valet slået fra" : "Valet aktiveret", {
+                          sensitive: true,
                           params: { on: !details.valet_mode, pin: valetPin },
                           detailPatch: { valet_mode: !details.valet_mode },
                         })
@@ -948,7 +1043,16 @@ export function TeslaControlCenter({
                     <ActionChipButton
                       busy={sendingCmd === "spd_tog"}
                       feedback={cmdFeedback["spd_tog"]}
-                      label={details.speed_limit_active ? "Deaktivér" : "Aktivér"}
+                      armed={armedCmd === "spd_tog"}
+                      armedSeconds={armedSeconds}
+                      armedToken={armedToken}
+                      label={
+                        armedCmd === "spd_tog"
+                          ? "Bekræft grænse"
+                          : details.speed_limit_active
+                            ? "Deaktivér"
+                            : "Aktivér"
+                      }
                       tone={details.speed_limit_active ? "var(--charge)" : "var(--danger)"}
                       onClick={() =>
                         onRunCommand(
@@ -956,6 +1060,7 @@ export function TeslaControlCenter({
                           details.speed_limit_active ? "deactivate_speed_limit" : "activate_speed_limit",
                           details.speed_limit_active ? "Grænse fra" : "Grænse aktiv",
                           {
+                            sensitive: true,
                             params: { pin: speedPin },
                             detailPatch: { speed_limit_active: !details.speed_limit_active },
                           },
@@ -1020,7 +1125,9 @@ export function TeslaControlCenter({
                       busy={sendingCmd === "remote_start"}
                       feedback={cmdFeedback["remote_start"]}
                       armed={armedCmd === "remote_start"}
-                      label={armedCmd === "remote_start" ? "Tryk igen: Start bil!" : "Nøglefri start (2 min)"}
+                      armedSeconds={armedSeconds}
+                      armedToken={armedToken}
+                      label={armedCmd === "remote_start" ? "Bekræft start bil" : "Nøglefri start (2 min)"}
                       tone="var(--warn)"
                       icon={<KeyRound className="w-3.5 h-3.5" />}
                       onClick={() =>
@@ -1031,10 +1138,15 @@ export function TeslaControlCenter({
                       <ActionChipButton
                         busy={sendingCmd === "sw_upd"}
                         feedback={cmdFeedback["sw_upd"]}
+                        armed={armedCmd === "sw_upd"}
+                        armedSeconds={armedSeconds}
+                        armedToken={armedToken}
                         label={
-                          details.sw_update_status === "scheduled"
-                            ? "Annullér opdatering"
-                            : `Installér ${details.sw_update_version || "opdatering"}`
+                          armedCmd === "sw_upd"
+                            ? "Bekræft opdatering"
+                            : details.sw_update_status === "scheduled"
+                              ? "Annullér opdatering"
+                              : `Installér ${details.sw_update_version || "opdatering"}`
                         }
                         tone="var(--charge)"
                         icon={<Download className="w-3.5 h-3.5" />}
@@ -1043,7 +1155,7 @@ export function TeslaControlCenter({
                             "sw_upd",
                             details.sw_update_status === "scheduled" ? "cancel_software_update" : "schedule_software_update",
                             details.sw_update_status === "scheduled" ? "Annulleret" : "Opdatering planlagt",
-                            { params: { delay_sec: 120 } },
+                            { sensitive: true, params: { delay_sec: 120 } },
                           )
                         }
                       />
@@ -1097,6 +1209,9 @@ function TempStepper({
 function TogglePill({
   label,
   active,
+  armed,
+  armedSeconds = 0,
+  armedToken = 0,
   busy,
   feedback,
   tone,
@@ -1104,6 +1219,9 @@ function TogglePill({
 }: {
   label: string;
   active: boolean;
+  armed?: boolean;
+  armedSeconds?: number;
+  armedToken?: number;
   busy?: boolean;
   feedback?: { status: ControlCmdStatus; text?: string };
   tone: string;
@@ -1114,11 +1232,17 @@ function TogglePill({
       type="button"
       disabled={busy}
       onClick={onClick}
-      className="ev-press px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1.5 transition-colors"
+      className={`ev-press relative overflow-hidden px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1.5 transition-colors ${
+        armed ? "ev-armed" : ""
+      }`}
       style={{
-        background: active ? `color-mix(in srgb, ${tone} 18%, var(--surface))` : "var(--surface)",
-        borderColor: active ? `color-mix(in srgb, ${tone} 50%, transparent)` : "var(--line)",
-        color: active ? tone : "var(--ink-muted)",
+        background: armed
+          ? "var(--warn-soft)"
+          : active
+            ? `color-mix(in srgb, ${tone} 18%, var(--surface))`
+            : "var(--surface)",
+        borderColor: armed ? "var(--warn)" : active ? `color-mix(in srgb, ${tone} 50%, transparent)` : "var(--line)",
+        color: armed ? "var(--warn)" : active ? tone : "var(--ink-muted)",
       }}
     >
       {busy ? (
@@ -1126,9 +1250,20 @@ function TogglePill({
       ) : feedback?.status === "ok" ? (
         <Check className="w-3 h-3 text-[var(--charge)]" />
       ) : (
-        <span className="w-1.5 h-1.5 rounded-full" style={{ background: active ? tone : "var(--ink-faint)" }} />
+        <span className="w-1.5 h-1.5 rounded-full" style={{ background: armed ? "var(--warn)" : active ? tone : "var(--ink-faint)" }} />
       )}
-      <span>{label}</span>
+      <span>{armed ? `Bekræft` : label}</span>
+      {armed && armedSeconds > 0 && (
+        <span className="px-1 rounded bg-[var(--warn)] text-[#090e16] text-[10px] font-extrabold tabular">
+          {armedSeconds}s
+        </span>
+      )}
+      {armed && (
+        <span
+          key={armedToken}
+          className="ev-countdown-bar absolute left-0 right-0 bottom-0 h-[2px] bg-[var(--warn)] pointer-events-none"
+        />
+      )}
     </button>
   );
 }
@@ -1139,6 +1274,8 @@ function ActionChipButton({
   feedback,
   primary,
   armed,
+  armedSeconds = 0,
+  armedToken = 0,
   tone,
   icon,
   onClick,
@@ -1148,6 +1285,8 @@ function ActionChipButton({
   feedback?: { status: ControlCmdStatus; text?: string };
   primary?: boolean;
   armed?: boolean;
+  armedSeconds?: number;
+  armedToken?: number;
   tone?: string;
   icon?: React.ReactNode;
   onClick: () => void;
@@ -1159,7 +1298,7 @@ function ActionChipButton({
       type="button"
       disabled={busy}
       onClick={onClick}
-      className={`ev-press px-3 py-2 rounded-xl text-xs font-semibold min-h-[36px] inline-flex items-center gap-1.5 border transition-colors ${
+      className={`ev-press relative overflow-hidden px-3 py-2 rounded-xl text-xs font-semibold min-h-[36px] inline-flex items-center gap-1.5 border transition-colors ${
         armed ? "ev-armed" : ""
       }`}
       style={
@@ -1180,7 +1319,7 @@ function ActionChipButton({
                 : tone
                   ? `color-mix(in srgb, ${tone} 40%, transparent)`
                   : "var(--line)",
-              color: isOk ? "var(--charge)" : isErr ? "var(--danger)" : tone || "var(--ink)",
+              color: isOk ? "var(--charge)" : isErr ? "var(--danger)" : armed ? "var(--warn)" : tone || "var(--ink)",
             }
       }
     >
@@ -1194,6 +1333,17 @@ function ActionChipButton({
         icon
       )}
       <span>{busy ? "Sender…" : isOk && feedback?.text ? feedback.text : isErr ? "Fejlede" : label}</span>
+      {armed && armedSeconds > 0 && (
+        <span className="px-1.5 py-0.5 rounded-full bg-[var(--warn)] text-[#090e16] text-[10px] font-extrabold tabular leading-none">
+          {armedSeconds}s
+        </span>
+      )}
+      {armed && (
+        <span
+          key={armedToken}
+          className="ev-countdown-bar absolute left-0 right-0 bottom-0 h-[2.5px] bg-[var(--warn)] pointer-events-none"
+        />
+      )}
     </button>
   );
 }
@@ -1245,6 +1395,8 @@ export function ProControlTile({
   subtitle,
   active,
   armed,
+  armedSeconds = 0,
+  armedToken = 0,
   tone,
   toneSoft,
   feedback,
@@ -1256,6 +1408,8 @@ export function ProControlTile({
   subtitle: string;
   active: boolean;
   armed?: boolean;
+  armedSeconds?: number;
+  armedToken?: number;
   tone: string;
   toneSoft: string;
   feedback?: { status: ControlCmdStatus; text?: string };
@@ -1304,14 +1458,16 @@ export function ProControlTile({
       ? feedback?.text || "Udført"
       : isErr
         ? "Fejlede"
-        : subtitle;
+        : armed
+          ? "Bekræft tryk"
+          : subtitle;
 
   return (
     <button
       type="button"
       disabled={busy || isSending}
       onClick={onClick}
-      className={`ev-press relative rounded-2xl p-3 border text-left flex flex-col justify-between gap-2.5 min-h-[96px] select-none disabled:opacity-55 ${
+      className={`ev-press relative overflow-hidden rounded-2xl p-3 border text-left flex flex-col justify-between gap-2.5 min-h-[96px] select-none disabled:opacity-55 ${
         armed ? "ev-armed" : ""
       }`}
       style={{
@@ -1335,19 +1491,25 @@ export function ProControlTile({
             <Icon className="w-4 h-4" />
           )}
         </div>
-        <span
-          className={`w-2 h-2 rounded-full transition-opacity ${isSending ? "animate-ping" : ""}`}
-          style={{
-            background: isErr ? "var(--danger)" : isOk ? "var(--charge)" : armed ? "var(--warn)" : active ? tone : "transparent",
-            opacity: isSending || isOk || isErr || armed || active ? 1 : 0,
-          }}
-        />
+        {armed && armedSeconds > 0 ? (
+          <span className="px-2 py-0.5 rounded-full bg-[var(--warn)] text-[#090e16] text-[11px] font-extrabold tabular leading-tight shadow-sm">
+            {armedSeconds}s
+          </span>
+        ) : (
+          <span
+            className={`w-2 h-2 rounded-full transition-opacity ${isSending ? "animate-ping" : ""}`}
+            style={{
+              background: isErr ? "var(--danger)" : isOk ? "var(--charge)" : active ? tone : "transparent",
+              opacity: isSending || isOk || isErr || active ? 1 : 0,
+            }}
+          />
+        )}
       </div>
 
       <div className="min-w-0">
         <div className="text-xs font-semibold truncate text-[var(--ink)]">{title}</div>
         <div
-          className="text-[11px] font-medium truncate mt-0.5 tabular"
+          className="text-[11px] font-semibold truncate mt-0.5 tabular"
           style={{
             color: isErr
               ? "var(--danger)"
@@ -1363,6 +1525,14 @@ export function ProControlTile({
           {subText}
         </div>
       </div>
+
+      {/* Glidende 5-sekunders nedtællings-bar langs bunden af knappen */}
+      {armed && (
+        <span
+          key={armedToken}
+          className="ev-countdown-bar absolute left-0 right-0 bottom-0 h-[3px] bg-[var(--warn)] pointer-events-none"
+        />
+      )}
     </button>
   );
 }
