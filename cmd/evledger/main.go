@@ -62,8 +62,9 @@ func main() {
 		log.Printf("ADVARSEL: OCPP-server kunne ikke starte på %s: %v", ocppAddr, err)
 	}
 
+	secrets := drivers.LoadSecrets(*dataDir)
 	mirror := drivers.NewV1MirrorClient(*mirrorURL, *mirrorKey)
-	eng := engine.New(db, ocppSrv, *ocppPort, mirror)
+	eng := engine.New(db, ocppSrv, *ocppPort, mirror, secrets)
 	eng.Start(ctx)
 
 	authMgr := auth.NewManager(db)

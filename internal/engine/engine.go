@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,9 +16,10 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.1"
+const AppVersion = "2.0.0-beta.2"
 
-// Engine orkestrerer isolerede enheds-actors, prisopdatering, sikker ladeplanlægning,
+// Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
+// prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
 // Dry-Run / Shadow-mode og live SSE-opdateringer.
 type Engine struct {
 	db          *store.DB
@@ -25,37 +27,53 @@ type Engine struct {
 	ocppPort    int
 	prices      *drivers.PriceFetcher
 	mirror      *drivers.V1MirrorClient
+	secrets     *drivers.SecretsStore
+	ha          *drivers.HAClient
+	sessions    *SessionTracker
 	governor    *core.CommandGovernor
 	controllers map[string]*core.Controller
+	zaptecs     map[string]*drivers.ZaptecClient
+	teslas      map[string]*drivers.TeslaOwnerClient
 	loc         *time.Location
 
-	mu           sync.RWMutex
-	priceSlots   []domain.PriceSlot
-	priceSource  string
-	lastState    domain.DashboardState
-	lastShadow   map[string]string
-	subscribers  map[chan []byte]struct{}
-	subMu        sync.Mutex
-	tickCh       chan struct{}
+	mu          sync.RWMutex
+	priceSlots  []domain.PriceSlot
+	priceSource string
+	co2Map      map[int64]float64
+	lastState   domain.DashboardState
+	lastShadow  map[string]string
+	subscribers map[chan []byte]struct{}
+	subMu       sync.Mutex
+	tickCh      chan struct{}
 }
 
-func New(db *store.DB, ocpp *drivers.OCPPServer, ocppPort int, mirror *drivers.V1MirrorClient) *Engine {
+func New(db *store.DB, ocpp *drivers.OCPPServer, ocppPort int, mirror *drivers.V1MirrorClient, secrets *drivers.SecretsStore) *Engine {
 	loc, err := time.LoadLocation("Europe/Copenhagen")
 	if err != nil {
 		loc = time.FixedZone("CET", 3600)
 	}
 	cachedPrices, _ := db.LoadPrices()
+	haURL, haTok := "", ""
+	if secrets != nil {
+		haURL, haTok = secrets.HA()
+	}
 	return &Engine{
 		db:          db,
 		ocpp:        ocpp,
 		ocppPort:    ocppPort,
 		prices:      drivers.NewPriceFetcher(),
 		mirror:      mirror,
+		secrets:     secrets,
+		ha:          drivers.NewHAClient(haURL, haTok),
+		sessions:    NewSessionTracker(),
 		governor:    core.NewGovernor(time.Now),
 		controllers: make(map[string]*core.Controller),
+		zaptecs:     make(map[string]*drivers.ZaptecClient),
+		teslas:      make(map[string]*drivers.TeslaOwnerClient),
 		loc:         loc,
 		priceSlots:  cachedPrices,
 		priceSource: "Cache",
+		co2Map:      map[int64]float64{},
 		lastShadow:  make(map[string]string),
 		subscribers: make(map[chan []byte]struct{}),
 		tickCh:      make(chan struct{}, 1),
@@ -117,6 +135,36 @@ func (e *Engine) Prices() ([]domain.PriceSlot, string) {
 	return out, e.priceSource
 }
 
+func (e *Engine) CO2Now() *float64 {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if len(e.co2Map) == 0 {
+		return nil
+	}
+	q := time.Now().UTC().Truncate(15 * time.Minute).Unix()
+	if v, ok := e.co2Map[q]; ok {
+		val := v
+		return &val
+	}
+	var bestK int64
+	bestDiff := int64(7201)
+	for k := range e.co2Map {
+		diff := k - q
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff < bestDiff {
+			bestDiff = diff
+			bestK = k
+		}
+	}
+	if bestDiff <= 7200 {
+		val := e.co2Map[bestK]
+		return &val
+	}
+	return nil
+}
+
 func (e *Engine) Subscribe() chan []byte {
 	ch := make(chan []byte, 8)
 	e.subMu.Lock()
@@ -157,8 +205,44 @@ func (e *Engine) refreshPrices(ctx context.Context) {
 	e.mu.Lock()
 	e.priceSlots = res.Slots
 	e.priceSource = res.Source
+	if len(res.CO2) > 0 {
+		e.co2Map = res.CO2
+	}
 	e.mu.Unlock()
 	e.TriggerTick()
+}
+
+func (e *Engine) zaptecFor(ch domain.Charger) *drivers.ZaptecClient {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if z, ok := e.zaptecs[ch.ID]; ok {
+		return z
+	}
+	var cfg map[string]any
+	if e.secrets != nil {
+		cfg = e.secrets.ChargerConfig(ch.ID)
+	}
+	if len(cfg) == 0 && ch.ConfigJSON != "" {
+		_ = json.Unmarshal([]byte(ch.ConfigJSON), &cfg)
+	}
+	z := drivers.NewZaptecClient(ch.ID, cfg, ch.Phases)
+	e.zaptecs[ch.ID] = z
+	return z
+}
+
+func (e *Engine) teslaFor(v domain.Vehicle) *drivers.TeslaOwnerClient {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if tc, ok := e.teslas[v.ID]; ok {
+		return tc
+	}
+	var cfg map[string]any
+	if e.secrets != nil {
+		cfg = e.secrets.VehicleConfig(v.ID)
+	}
+	tc := drivers.NewTeslaOwnerClient(v.ID, cfg, e.secrets)
+	e.teslas[v.ID] = tc
+	return tc
 }
 
 // Tick samler friske enhedsmålinger parallelt, beregner sikre ladeplaner og opdaterer DashboardState.
@@ -173,11 +257,13 @@ func (e *Engine) Tick(ctx context.Context) {
 	if currency == "" {
 		currency = "DKK"
 	}
+	homeLat, _ := strconv.ParseFloat(settings["stromligning_lat"], 64)
+	homeLon, _ := strconv.ParseFloat(settings["stromligning_lon"], 64)
 
 	vehicles, _ := e.db.ListVehicles()
 	chargers, _ := e.db.ListChargers()
 
-	// Parallel read-only polling fra v1-mirror (hvis sat i shadow-mode) + lokal OCPP/go-e
+	// 1. Parallel read-only polling: v1-mirror (kun hvis sat) + direkte ladebokse + direkte biler + HA
 	var mirrorSnap *drivers.V1MirrorSnapshot
 	if e.mirror != nil {
 		if snap, err := e.mirror.Fetch(ctx); err == nil {
@@ -185,63 +271,72 @@ func (e *Engine) Tick(ctx context.Context) {
 		}
 	}
 
-	// Opdatér bilernes live-status i shadow/mirror uden at røre brugerens v2-planindstillinger
-	if mirrorSnap != nil {
-		for i := range vehicles {
-			v := &vehicles[i]
-			if mv, ok := mirrorSnap.Vehicles[v.ID]; ok {
-				if mv.Soc != nil {
-					v.Soc = mv.Soc
-				}
-				if mv.RangeKm != nil {
-					v.RangeKm = mv.RangeKm
-				}
-				v.Plugged = mv.Plugged
-				v.Charging = mv.Charging
-				if mv.LastAPISync != "" {
-					v.LastAPISync = mv.LastAPISync
-				}
-				_ = e.db.SaveVehicle(*v)
-				_ = e.db.SaveVehicleTelemetry(domain.VehicleTelemetry{
-					VehicleID:      v.ID,
-					Awake:          mv.Telemetry.Awake,
-					Locked:         mv.Telemetry.Locked,
-					ClimateOn:      mv.Telemetry.ClimateOn,
-					SentryMode:     mv.Telemetry.SentryMode,
-					DefrostOn:      mv.Telemetry.DefrostOn,
-					InsideTempC:    mv.Telemetry.InsideTempC,
-					OutsideTempC:   mv.Telemetry.OutsideTempC,
-					DriverTempC:    mv.Telemetry.DriverTempC,
-					OdometerKm:     mv.Telemetry.OdometerKm,
-					ShiftState:     mv.Telemetry.ShiftState,
-					SpeedKmh:       mv.Telemetry.SpeedKmh,
-					Latitude:       mv.Telemetry.Latitude,
-					Longitude:      mv.Telemetry.Longitude,
-					ChargeLimitSoc: mv.Telemetry.ChargeLimitSoc,
-					ChargerPowerKw: mv.Telemetry.ChargerPowerKw,
-					IsHome:         mv.Telemetry.IsHome,
-					LocationName:   mv.Telemetry.LocationName,
-					UpdatedAt:      now.Format(time.RFC3339),
-				})
+	// Poll alle biler parallelt (Tesla Owner gratis API + HA fallback + evt. mirror)
+	var vwg sync.WaitGroup
+	var vMu sync.Mutex
+	vehTelems := make(map[string]*domain.VehicleTelemetry, len(vehicles))
+	for i := range vehicles {
+		vwg.Add(1)
+		go func(idx int) {
+			defer vwg.Done()
+			v := &vehicles[idx]
+			tel := e.pollVehicle(ctx, v, mirrorSnap, homeLat, homeLon, now, false)
+			if tel != nil {
+				vMu.Lock()
+				vehTelems[v.ID] = tel
+				vMu.Unlock()
 			}
-		}
+		}(i)
 	}
+	vwg.Wait()
 
-	// Parallel polling af ladebokse (hver lader i sin egen goroutine med 5s timeout)
+	// Poll alle ladebokse parallelt (Zaptec / OCPP / go-e / evt. mirror)
 	chargerTels := make(map[string]domain.ChargerTelemetry, len(chargers))
+	zaptecSIDs := make(map[string]string, len(chargers))
 	var chMu sync.Mutex
-	var wg sync.WaitGroup
+	var cwg sync.WaitGroup
 	for _, ch := range chargers {
-		wg.Add(1)
+		cwg.Add(1)
 		go func(c domain.Charger) {
-			defer wg.Done()
-			tel := e.pollCharger(ctx, c, mirrorSnap, now)
+			defer cwg.Done()
+			tel, sid := e.pollCharger(ctx, c, mirrorSnap, now)
 			chMu.Lock()
 			chargerTels[c.ID] = tel
+			if sid != "" {
+				zaptecSIDs[c.ID] = sid
+			}
 			chMu.Unlock()
 		}(ch)
 	}
-	wg.Wait()
+	cwg.Wait()
+
+	// Synkronisér bilens plugged/charging fra tilknyttet live ladeboks (når bilen sover eller kun har manuel driver)
+	for i := range vehicles {
+		v := &vehicles[i]
+		for _, ch := range chargers {
+			if ch.ActiveVehicleID == v.ID {
+				ct := chargerTels[ch.ID]
+				if ct.Online {
+					switch ct.State {
+					case domain.ChargerCharging:
+						v.Plugged = true
+						v.Charging = true
+					case domain.ChargerReady, domain.ChargerConnected, domain.ChargerPaused, domain.ChargerComplete:
+						v.Plugged = true
+						v.Charging = false
+					case domain.ChargerDisconnected:
+						// Hvis bilen ikke melder aktiv ladning ude (fx supercharger), er den frakoblet hjemme
+						if !v.Charging {
+							v.Plugged = false
+						}
+					}
+				}
+			}
+		}
+		if tel := vehTelems[v.ID]; tel != nil {
+			e.sessions.ObserveVehicle(e.db, now, *v, *tel, dryRun)
+		}
+	}
 
 	e.mu.RLock()
 	slots := e.priceSlots
@@ -281,12 +376,23 @@ func (e *Engine) Tick(ctx context.Context) {
 	deadlineByVeh := make(map[string]time.Time, len(vehicles))
 	vehViews := make([]domain.VehicleView, 0, len(vehicles))
 
+	mergeGapMin := 60
+	if g, err := strconv.Atoi(settings["plan_merge_gap_min"]); err == nil && g >= 0 {
+		mergeGapMin = g
+	}
+	mergeMaxKr := 10.0
+	if mk, err := strconv.ParseFloat(settings["plan_merge_max_kr"], 64); err == nil && mk >= 0 {
+		mergeMaxKr = mk
+	}
+
 	for _, v := range vehicles {
 		vehByID[v.ID] = v
-		tel, _ := e.db.GetVehicleTelemetry(v.ID)
+		tel := vehTelems[v.ID]
+		if tel == nil {
+			tel, _ = e.db.GetVehicleTelemetry(v.ID)
+		}
 		learned, _ := e.db.GetLearnedRates(v.ID)
 
-		// Find tilknyttet ladeboks
 		var linkedCh *domain.Charger
 		var linkedTel *domain.ChargerTelemetry
 		for i := range chargers {
@@ -334,8 +440,8 @@ func (e *Engine) Tick(ctx context.Context) {
 			FullAmps:     fullAmps,
 			Deadline:     deadline,
 			PriceCap:     v.PriceCap,
-			MergeGapMin:  60,
-			MergeMaxKr:   10.0,
+			MergeGapMin:  mergeGapMin,
+			MergeMaxKr:   mergeMaxKr,
 			LearnedRates: learned,
 			PriceSlots:   slots,
 		})
@@ -354,7 +460,6 @@ func (e *Engine) Tick(ctx context.Context) {
 
 		activity := core.DeriveActivity(v, tel, linkedTel, plan.Blocks, e.loc)
 
-		// "Bilen er færdig"-kvittering for seneste hjemmeladning
 		var report *domain.ChargeReport
 		if lastSess, err := e.db.LatestHomeSession(v.ID); err == nil && lastSess != nil {
 			avgP := 0.0
@@ -419,7 +524,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		})
 	}
 
-	// Evaluér styrebeslutning for hver ladeboks gennem Controller + CommandGovernor
+	// Evaluér styrebeslutning for hver ladeboks gennem Controller + CommandGovernor + SessionTracker
 	chargerViews := make([]domain.ChargerView, 0, len(chargers))
 	checks := []domain.CheckFinding{}
 	if dryRun {
@@ -427,13 +532,17 @@ func (e *Engine) Tick(ctx context.Context) {
 			ID:       "dry_run_active",
 			Severity: "info",
 			Title:    "Prøvekørsel (Dry-Run) er aktiv",
-			Detail:   "EV Ledger v2 beregner alle planer og viser nøjagtigt hvad den ville gøre, men sender ingen kommandoer til din ladeboks eller bil. Din nuværende v1 kører uforstyrret videre.",
+			Detail:   "EV Ledger v2 beregner alle planer og viser nøjagtigt hvad den ville gøre, men sender ingen kommandoer til din ladeboks eller bil.",
 			CanFix:   false,
 		})
 	}
 
+	var chargerTotalW float64
 	for _, ch := range chargers {
 		tel := chargerTels[ch.ID]
+		if tel.Online && tel.PowerW > 0 {
+			chargerTotalW += tel.PowerW
+		}
 		if !tel.Online {
 			checks = append(checks, domain.CheckFinding{
 				ID:       "charger_offline_" + ch.ID,
@@ -451,6 +560,21 @@ func (e *Engine) Tick(ctx context.Context) {
 			hasVeh = true
 		}
 
+		var vehPtr *domain.Vehicle
+		if hasVeh {
+			vCopy := v
+			vehPtr = &vCopy
+		}
+
+		// Spor aktiv opladning i regnskabet + send evt. "Bilen er færdig"-notifikation
+		if finished := e.sessions.ObserveCharger(e.db, now, ch, tel, zaptecSIDs[ch.ID], vehPtr, priceNow, currency, dryRun); finished != nil && e.ha != nil && e.ha.Configured() {
+			msg := fmt.Sprintf("%.1f kWh · %.2f %s", finished.Kwh, finished.Cost, finished.Currency)
+			if finished.StartSoc != nil && finished.EndSoc != nil {
+				msg = fmt.Sprintf("%.0f%% → %.0f%% · %s", *finished.StartSoc, *finished.EndSoc, msg)
+			}
+			go e.ha.Notify(context.Background(), settings["notify_targets"], finished.VehicleName+" er færdigladet", msg)
+		}
+
 		var out core.ControlOutput
 		activeVehName := ""
 		if hasVeh {
@@ -460,6 +584,10 @@ func (e *Engine) Tick(ctx context.Context) {
 			if v.Soc != nil {
 				socVal = *v.Soc
 			}
+			effTarget := v.TargetSoc
+			if v.SessionTargetSoc != nil {
+				effTarget = *v.SessionTargetSoc
+			}
 			out = ctrl.Step(core.ControlInput{
 				Now:           now,
 				ChargerOnline: tel.Online,
@@ -467,9 +595,9 @@ func (e *Engine) Tick(ctx context.Context) {
 				ChargerState:  tel.State,
 				Mode:          v.ChargeMode,
 				WantChargeNow: plan.ChargeNow,
-				TargetReached: socVal >= v.TargetSoc-0.5,
+				TargetReached: socVal >= effTarget-0.5,
 				Soc:           socVal,
-				TargetSoc:     v.TargetSoc,
+				TargetSoc:     effTarget,
 				CapacityKwh:   v.CapacityKwh,
 				PlanPowerKw:   plan.PowerKw,
 				Deadline:      deadlineByVeh[v.ID],
@@ -492,6 +620,11 @@ func (e *Engine) Tick(ctx context.Context) {
 			} else if govDec.Allowed {
 				err := e.executeChargerCommand(ctx, ch, out.Action, out.TargetAmps)
 				e.governor.Record(ch.ID, out.Action, err == nil)
+				if err == nil && hasVeh {
+					if tc := e.teslaFor(v); tc != nil && tc.Configured() {
+						tc.PollFast(10 * time.Minute)
+					}
+				}
 				resStr := "ok"
 				sev := "info"
 				if err != nil {
@@ -528,17 +661,25 @@ func (e *Engine) Tick(ctx context.Context) {
 		})
 	}
 
-	site := domain.SiteSummary{Online: mirrorSnap != nil && mirrorSnap.Site.Online}
-	haConnected := false
+	haConnected := e.ha != nil && e.ha.Connected(ctx)
+	site := domain.SiteSummary{
+		Online:        haConnected || chargerTotalW > 0,
+		ChargerTotalW: chargerTotalW,
+	}
 	if mirrorSnap != nil {
+		site.Online = site.Online || mirrorSnap.Site.Online
 		site.GridW = mirrorSnap.Site.GridW
 		site.PVW = mirrorSnap.Site.PVW
 		site.HouseW = mirrorSnap.Site.HouseW
 		site.HasSolar = mirrorSnap.Site.HasSolar
 		site.HasBattery = mirrorSnap.Site.HasBattery
 		site.SurplusW = mirrorSnap.Site.SurplusW
-		site.ChargerTotalW = mirrorSnap.Site.ChargerTotalW
-		haConnected = mirrorSnap.HA.Connected
+		if mirrorSnap.Site.ChargerTotalW > site.ChargerTotalW {
+			site.ChargerTotalW = mirrorSnap.Site.ChargerTotalW
+		}
+		if !haConnected {
+			haConnected = mirrorSnap.HA.Connected
+		}
 	}
 
 	ocppConn := []string{}
@@ -571,6 +712,102 @@ func (e *Engine) Tick(ctx context.Context) {
 	e.broadcast(state)
 }
 
+func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap *drivers.V1MirrorSnapshot, homeLat, homeLon float64, now time.Time, force bool) *domain.VehicleTelemetry {
+	// 1. Direkte gratis Tesla Owner API (hvis tokens findes i secrets.json)
+	if v.APIDriver == "tesla_owner" || v.APIDriver == "tesla_fleet" {
+		tc := e.teslaFor(*v)
+		if tc.Configured() {
+			v.SupportsCommands = (e.ha != nil && e.ha.Configured() && v.HAConfigJSON != "" && v.HAConfigJSON != "{}") || tc.SupportsCommands()
+			res := tc.Poll(ctx, homeLat, homeLon, force)
+			if res != nil && res.Online {
+				if res.Soc != nil {
+					v.Soc = res.Soc
+				}
+				if res.RangeKm != nil {
+					v.RangeKm = res.RangeKm
+				}
+				if res.Plugged != nil {
+					v.Plugged = *res.Plugged
+				}
+				if res.Charging != nil {
+					v.Charging = *res.Charging
+				}
+				v.LastAPISync = now.Format(time.RFC3339)
+				_ = e.db.SaveVehicle(*v)
+				_ = e.db.SaveVehicleTelemetry(res.Telemetry)
+				return &res.Telemetry
+			}
+		}
+	}
+
+	// 2. Direkte Home Assistant fallback/bridge (ha_config)
+	if e.ha != nil && e.ha.Configured() && v.HAConfigJSON != "" && v.HAConfigJSON != "{}" {
+		soc, rng, plg, chg := e.ha.PollVehicleHA(ctx, v.HAConfigJSON)
+		if soc != nil || rng != nil || chg != nil {
+			if soc != nil {
+				v.Soc = soc
+			}
+			if rng != nil {
+				v.RangeKm = rng
+			}
+			if plg != nil {
+				v.Plugged = *plg
+			}
+			if chg != nil {
+				v.Charging = *chg
+			}
+			v.LastAPISync = now.Format(time.RFC3339)
+			_ = e.db.SaveVehicle(*v)
+			tel, _ := e.db.GetVehicleTelemetry(v.ID)
+			return tel
+		}
+	}
+
+	// 3. Valgfri v1-mirror (kun i shadow-mode)
+	if mirrorSnap != nil {
+		if mv, ok := mirrorSnap.Vehicles[v.ID]; ok {
+			if mv.Soc != nil {
+				v.Soc = mv.Soc
+			}
+			if mv.RangeKm != nil {
+				v.RangeKm = mv.RangeKm
+			}
+			v.Plugged = mv.Plugged
+			v.Charging = mv.Charging
+			if mv.LastAPISync != "" {
+				v.LastAPISync = mv.LastAPISync
+			}
+			_ = e.db.SaveVehicle(*v)
+			tel := domain.VehicleTelemetry{
+				VehicleID:      v.ID,
+				Awake:          mv.Telemetry.Awake,
+				Locked:         mv.Telemetry.Locked,
+				ClimateOn:      mv.Telemetry.ClimateOn,
+				SentryMode:     mv.Telemetry.SentryMode,
+				DefrostOn:      mv.Telemetry.DefrostOn,
+				InsideTempC:    mv.Telemetry.InsideTempC,
+				OutsideTempC:   mv.Telemetry.OutsideTempC,
+				DriverTempC:    mv.Telemetry.DriverTempC,
+				OdometerKm:     mv.Telemetry.OdometerKm,
+				ShiftState:     mv.Telemetry.ShiftState,
+				SpeedKmh:       mv.Telemetry.SpeedKmh,
+				Latitude:       mv.Telemetry.Latitude,
+				Longitude:      mv.Telemetry.Longitude,
+				ChargeLimitSoc: mv.Telemetry.ChargeLimitSoc,
+				ChargerPowerKw: mv.Telemetry.ChargerPowerKw,
+				IsHome:         mv.Telemetry.IsHome,
+				LocationName:   mv.Telemetry.LocationName,
+				UpdatedAt:      now.Format(time.RFC3339),
+			}
+			_ = e.db.SaveVehicleTelemetry(tel)
+			return &tel
+		}
+	}
+
+	tel, _ := e.db.GetVehicleTelemetry(v.ID)
+	return tel
+}
+
 func (e *Engine) controllerFor(chargerID string) *core.Controller {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -582,10 +819,17 @@ func (e *Engine) controllerFor(chargerID string) *core.Controller {
 	return c
 }
 
-func (e *Engine) pollCharger(ctx context.Context, ch domain.Charger, mirrorSnap *drivers.V1MirrorSnapshot, now time.Time) domain.ChargerTelemetry {
+func (e *Engine) pollCharger(ctx context.Context, ch domain.Charger, mirrorSnap *drivers.V1MirrorSnapshot, now time.Time) (domain.ChargerTelemetry, string) {
+	if ch.Driver == "zaptec" {
+		z := e.zaptecFor(ch)
+		if z.Configured() {
+			tel := z.Poll(ctx)
+			return tel, z.SessionID()
+		}
+	}
 	if ch.Driver == "ocpp" && e.ocpp != nil {
 		if tel, ok := e.ocpp.Telemetry(ch.ID); ok {
-			return tel
+			return tel, ""
 		}
 	}
 	if ch.Driver == "goe" {
@@ -594,7 +838,7 @@ func (e *Engine) pollCharger(ctx context.Context, ch domain.Charger, mirrorSnap 
 			if host, ok := cfg["host"].(string); ok && host != "" {
 				cli := &drivers.GoeChargerClient{Host: host, Client: drivers.SharedHTTPClient}
 				if tel, err := cli.Poll(ctx, ch.ID); err == nil {
-					return tel
+					return tel, ""
 				}
 			}
 		}
@@ -611,7 +855,7 @@ func (e *Engine) pollCharger(ctx context.Context, ch domain.Charger, mirrorSnap 
 				EnergyKwh:    mc.EnergyKwh,
 				RFIDTag:      mc.RFIDTag,
 				UpdatedAt:    now,
-			}
+			}, ""
 		}
 	}
 	return domain.ChargerTelemetry{
@@ -620,11 +864,26 @@ func (e *Engine) pollCharger(ctx context.Context, ch domain.Charger, mirrorSnap 
 		Online:       false,
 		ActivePhases: ch.Phases,
 		UpdatedAt:    now,
-	}
+	}, ""
 }
 
 func (e *Engine) executeChargerCommand(ctx context.Context, ch domain.Charger, action domain.Action, amps int) error {
 	switch ch.Driver {
+	case "zaptec":
+		z := e.zaptecFor(ch)
+		if !z.Configured() {
+			return fmt.Errorf("Zaptec credentials mangler i secrets.json")
+		}
+		switch action {
+		case domain.ActionStart:
+			return z.Start(ctx)
+		case domain.ActionStop:
+			return z.Stop(ctx)
+		case domain.ActionSetCurrent:
+			return z.SetCurrent(ctx, float64(amps))
+		case domain.ActionRestart:
+			return z.Restart(ctx)
+		}
 	case "ocpp":
 		if e.ocpp == nil {
 			return fmt.Errorf("OCPP-server ikke aktiv")
@@ -651,5 +910,149 @@ func (e *Engine) executeChargerCommand(ctx context.Context, ch domain.Charger, a
 			return cli.SetCurrent(ctx, amps)
 		}
 	}
-	return fmt.Errorf("live styring for driver %q kræver aktivering", ch.Driver)
+	return fmt.Errorf("live styring for driver %q understøtter ikke %s", ch.Driver, action)
+}
+
+// SendVehicleCommand udfører en bruger-initieret bilkommando (via HA) med respekt for Dry-Run.
+func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command string, params map[string]any, actor string) (string, error) {
+	if e.State().DryRun {
+		e.db.AppendEvent("dry_run", "info", vehicleID, fmt.Sprintf("Bilkommando '%s' (af %s) simuleret", command, actor), "dry_run", "ikke sendt")
+		return fmt.Sprintf("Prøvekørsel: '%s' blev logget men ikke sendt.", command), nil
+	}
+	vehicles, err := e.db.ListVehicles()
+	if err != nil {
+		return "", err
+	}
+	var veh *domain.Vehicle
+	for i := range vehicles {
+		if vehicles[i].ID == vehicleID {
+			veh = &vehicles[i]
+			break
+		}
+	}
+	if veh == nil {
+		return "", fmt.Errorf("bil ikke fundet")
+	}
+	if e.ha == nil || !e.ha.Configured() {
+		return "", fmt.Errorf("Home Assistant ikke konfigureret til bilkommandoer")
+	}
+	if err := e.ha.SendVehicleCommand(ctx, veh.HAConfigJSON, command, params); err != nil {
+		e.db.AppendEvent("vehicle", "error", vehicleID, fmt.Sprintf("Kommando '%s' fejlede", command), actor, err.Error())
+		return "", err
+	}
+	if tc := e.teslaFor(*veh); tc != nil && tc.Configured() {
+		tc.PollFast(5 * time.Minute)
+	}
+	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("Kommando '%s' sendt til %s af %s", command, veh.Name, actor), "bruger", "ok")
+	e.TriggerTick()
+	return "Kommando sendt til " + veh.Name, nil
+}
+
+// SyncVehicle tvinger et friskt bil-poll (og vækker bilen via HA hvis wake=true og live).
+func (e *Engine) SyncVehicle(ctx context.Context, vehicleID string, wake bool, actor string) error {
+	vehicles, err := e.db.ListVehicles()
+	if err != nil {
+		return err
+	}
+	var veh *domain.Vehicle
+	for i := range vehicles {
+		if vehicles[i].ID == vehicleID {
+			veh = &vehicles[i]
+			break
+		}
+	}
+	if veh == nil {
+		return fmt.Errorf("bil ikke fundet")
+	}
+	if wake && !e.State().DryRun && e.ha != nil && e.ha.Configured() {
+		_ = e.ha.SendVehicleCommand(ctx, veh.HAConfigJSON, "wake", nil)
+	}
+	if tc := e.teslaFor(*veh); tc != nil && tc.Configured() {
+		tc.PollFast(2 * time.Minute)
+	}
+	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("Sync anmodet for %s af %s (wake=%v)", veh.Name, actor, wake), "bruger", "ok")
+	e.TriggerTick()
+	return nil
+}
+
+// SendZaptecCommand sender en eksplicit bruger-kommando til en Zaptec-ladeboks gennem CommandGovernor.
+func (e *Engine) SendZaptecCommand(ctx context.Context, chargerID, command string, val any, actor string) (string, error) {
+	if e.State().DryRun {
+		e.db.AppendEvent("dry_run", "info", chargerID, fmt.Sprintf("Zaptec '%s' (af %s) simuleret", command, actor), "dry_run", "ikke sendt")
+		return fmt.Sprintf("Prøvekørsel: Zaptec '%s' blev ikke sendt.", command), nil
+	}
+	chargers, err := e.db.ListChargers()
+	if err != nil {
+		return "", err
+	}
+	var ch *domain.Charger
+	for i := range chargers {
+		if chargers[i].ID == chargerID {
+			ch = &chargers[i]
+			break
+		}
+	}
+	if ch == nil || ch.Driver != "zaptec" {
+		return "", fmt.Errorf("Zaptec-ladeboks ikke fundet")
+	}
+	z := e.zaptecFor(*ch)
+	if !z.Configured() {
+		return "", fmt.Errorf("Zaptec credentials mangler")
+	}
+
+	var action domain.Action
+	switch command {
+	case "start", "resume", "authorize":
+		action = domain.ActionStart
+	case "stop", "deauthorize":
+		action = domain.ActionStop
+	case "restart":
+		action = domain.ActionRestart
+	case "set_current", "set_phases":
+		action = domain.ActionSetCurrent
+	default:
+		return "", fmt.Errorf("ukendt Zaptec-kommando: %s", command)
+	}
+
+	dec := e.governor.Allow(ch.ID, action, true)
+	if !dec.Allowed {
+		e.db.AppendEvent("governor", "warn", ch.ID, fmt.Sprintf("Bruger-kommando '%s' afvist af governor", command), dec.Reason, "afvist")
+		return "", fmt.Errorf("afvist af sikkerhedsvagt: %s", dec.Reason)
+	}
+
+	var cmdErr error
+	switch command {
+	case "start":
+		cmdErr = z.Start(ctx)
+	case "resume":
+		cmdErr = z.Resume(ctx)
+	case "authorize":
+		cmdErr = z.Authorize(ctx)
+	case "stop":
+		cmdErr = z.Stop(ctx)
+	case "deauthorize":
+		cmdErr = z.Deauthorize(ctx)
+	case "restart":
+		cmdErr = z.Restart(ctx)
+	case "set_current":
+		amps := 16.0
+		if f, ok := val.(float64); ok {
+			amps = f
+		}
+		cmdErr = z.SetCurrent(ctx, amps)
+	case "set_phases":
+		ph := 3
+		if f, ok := val.(float64); ok {
+			ph = int(f)
+		}
+		cmdErr = z.SetPhases(ctx, ph)
+	}
+	e.governor.Record(ch.ID, action, cmdErr == nil)
+	if cmdErr != nil {
+		e.db.AppendEvent("charge", "error", ch.ID, fmt.Sprintf("Zaptec '%s' fejlede", command), actor, cmdErr.Error())
+		return "", cmdErr
+	}
+	e.db.AppendEvent("charge", "info", ch.ID, fmt.Sprintf("Zaptec '%s' sendt af %s", command, actor), "bruger", "ok")
+	e.TriggerTick()
+	return "Zaptec-kommando udført", nil
 }

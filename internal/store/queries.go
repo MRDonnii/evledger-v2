@@ -571,6 +571,50 @@ func (d *DB) UpdateTripBusiness(id string, business bool, purpose string) error 
 	return err
 }
 
+func (d *DB) SaveSession(s domain.ChargeSession) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`
+		INSERT INTO charge_sessions(
+			id, vehicle_id, vehicle_name, charger_id, charger_name, kind, started_at, ended_at,
+			kwh, cost, currency, solar_share_pct, start_soc, end_soc, location_name, note
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			vehicle_id=excluded.vehicle_id, vehicle_name=excluded.vehicle_name,
+			charger_id=excluded.charger_id, charger_name=excluded.charger_name,
+			kind=excluded.kind, ended_at=excluded.ended_at,
+			kwh=excluded.kwh, cost=excluded.cost, currency=excluded.currency,
+			solar_share_pct=excluded.solar_share_pct,
+			start_soc=COALESCE(charge_sessions.start_soc, excluded.start_soc),
+			end_soc=COALESCE(excluded.end_soc, charge_sessions.end_soc),
+			location_name=excluded.location_name, note=excluded.note`,
+		s.ID, s.VehicleID, s.VehicleName, s.ChargerID, s.ChargerName, s.Kind, s.StartedAt, s.EndedAt,
+		s.Kwh, s.Cost, s.Currency, s.SolarSharePct, nullFloat(s.StartSoc), nullFloat(s.EndSoc), s.LocationName, s.Note,
+	)
+	return err
+}
+
+func (d *DB) SaveTrip(t domain.Trip) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`
+		INSERT INTO trips(
+			id, vehicle_id, vehicle_name, started_at, ended_at, distance_km,
+			start_odometer_km, end_odometer_km, start_soc, end_soc, outside_temp_c,
+			business, purpose, start_lat, start_lon, end_lat, end_lon
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			ended_at=excluded.ended_at, distance_km=excluded.distance_km,
+			end_odometer_km=excluded.end_odometer_km, end_soc=excluded.end_soc,
+			end_lat=excluded.end_lat, end_lon=excluded.end_lon`,
+		t.ID, t.VehicleID, t.VehicleName, t.StartedAt, t.EndedAt, t.DistanceKm,
+		nullFloat(t.StartOdometerKm), nullFloat(t.EndOdometerKm), nullFloat(t.StartSoc), nullFloat(t.EndSoc),
+		nullFloat(t.OutsideTempC), boolInt(t.Business), t.Purpose,
+		nullFloat(t.StartLat), nullFloat(t.StartLon), nullFloat(t.EndLat), nullFloat(t.EndLon),
+	)
+	return err
+}
+
 func (d *DB) HistoryOverview() (*domain.HistoryOverview, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()

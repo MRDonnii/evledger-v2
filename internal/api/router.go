@@ -73,6 +73,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v2/api-keys", s.requireAdmin(s.handleCreateAPIKey))
 	mux.HandleFunc("DELETE /api/v2/api-keys/{id}", s.requireAdmin(s.handleDeleteAPIKey))
 	mux.HandleFunc("POST /api/v2/backup/now", s.requireAdmin(s.handleBackupNow))
+	mux.HandleFunc("POST /api/v2/chargers/{id}/zaptec/command", s.requireWriter(s.handleV1ZaptecCommand))
+
+	// v1-kompatible endpoints (til native iOS-app & Home Assistant integration)
+	s.registerV1Compat(mux)
 
 	// Indlejret React SPA (alle andre stier)
 	mux.HandleFunc("/", s.handleSPA)
@@ -357,20 +361,12 @@ func (s *Server) handleVehicleCommand(w http.ResponseWriter, r *http.Request, u 
 		writeError(w, http.StatusBadRequest, "Mangler command")
 		return
 	}
-	st := s.eng.State()
-	if st.DryRun {
-		s.db.AppendEvent("dry_run", "info", id,
-			fmt.Sprintf("Bilkommando '%s' (af %s) simuleret i Dry-Run", body.Command, u.Username),
-			"dry_run", "ikke sendt til bilen")
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"dry_run": true,
-			"message": fmt.Sprintf("Prøvekørsel: kommandoen '%s' blev logget men ikke sendt til bilen.", body.Command),
-		})
+	msg, err := s.eng.SendVehicleCommand(r.Context(), id, body.Command, body.Params, u.Username)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.db.AppendEvent("vehicle", "info", id, fmt.Sprintf("Kommando '%s' anmodet af %s", body.Command, u.Username), "bruger", "queued")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Kommando modtaget"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 }
 
 // --- Sessions, Trips, History & Logs ---
