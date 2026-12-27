@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	SessionCookieName = "evledger_v2_session"
-	SessionTTL        = 14 * 24 * time.Hour
+	SessionCookieName       = "evledger_v2_session"
+	LegacySessionCookieName = "evledger_session"
+	SessionTTL              = 14 * 24 * time.Hour
 )
 
 // HashPassword bruger nøjagtig samme scrypt-format som v1 (scrypt$salt_hex$dk_hex).
@@ -229,10 +230,12 @@ func (m *Manager) ResolveRequest(r *http.Request) *domain.User {
 		}
 	}
 
-	// 2. HTTP-only session cookie
-	if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
-		if u, err := m.db.GetUserBySessionHash(SHA256Hex(c.Value)); err == nil && u != nil {
-			return u
+	// 2. HTTP-only session cookie (accepter både v2- og v1-cookie-navn til iOS-app & kompatibilitet)
+	for _, name := range []string{SessionCookieName, LegacySessionCookieName} {
+		if c, err := r.Cookie(name); err == nil && c.Value != "" {
+			if u, err := m.db.GetUserBySessionHash(SHA256Hex(c.Value)); err == nil && u != nil {
+				return u
+			}
 		}
 	}
 	return nil
@@ -268,7 +271,9 @@ func (m *Manager) CreateAPIKey(name, role string) (*domain.APIKey, string, error
 }
 
 func (m *Manager) Logout(r *http.Request) {
-	if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
-		_ = m.db.DeleteSession(SHA256Hex(c.Value))
+	for _, name := range []string{SessionCookieName, LegacySessionCookieName} {
+		if c, err := r.Cookie(name); err == nil && c.Value != "" {
+			_ = m.db.DeleteSession(SHA256Hex(c.Value))
+		}
 	}
 }
