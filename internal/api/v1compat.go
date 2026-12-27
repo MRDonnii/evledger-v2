@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -12,8 +13,8 @@ import (
 )
 
 // registerV1Compat monterer 100% v1-kompatible REST/SSE-endpoints under /api/*,
-// så både den native iPhone-app (evledger-ios) og Home Assistant-integrationen
-// kan tale direkte med EV Ledger v2 uden omskrivning!
+// så både den native iPhone-app (evledger-ios), Home Assistant-integrationen (145 entiteter)
+// og Kontrolrum/MCP-værktøjer kan tale direkte med EV Ledger v2 uden omskrivning!
 func (s *Server) registerV1Compat(mux *http.ServeMux) {
 	// Auth & API-nøgler
 	mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
@@ -36,12 +37,46 @@ func (s *Server) registerV1Compat(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/export/sessions.csv", s.requireAuth(s.handleExportSessionsCSV))
 	mux.HandleFunc("GET /api/system/update/check", s.requireAuth(s.handleV1UpdateCheck))
 
-	// Bil- og ladeboks-styring
+	// Bil-, ladeboks- og HA-styringsendpoints
 	mux.HandleFunc("PATCH /api/vehicles/{id}", s.requireWriter(s.handlePatchVehicle))
 	mux.HandleFunc("POST /api/vehicles/{id}/command", s.requireWriter(s.handleVehicleCommand))
 	mux.HandleFunc("POST /api/vehicles/{id}/sync", s.requireWriter(s.handleV1VehicleSync))
+	mux.HandleFunc("POST /api/vehicles/{id}/cheap-fill", s.requireWriter(s.handleV1CheapFill))
+	mux.HandleFunc("PATCH /api/chargers/{id}", s.requireWriter(s.handleV1PatchCharger))
 	mux.HandleFunc("POST /api/chargers/{id}/zaptec/command", s.requireWriter(s.handleV1ZaptecCommand))
+	mux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handlePatchSettings))
+	mux.HandleFunc("PATCH /api/settings", s.requireAdmin(s.handlePatchSettings))
+	mux.HandleFunc("POST /api/ha-bridge/push", s.requireWriter(s.handleV1HABridgePush))
 	mux.HandleFunc("POST /api/checks/{id}/fix", s.requireWriter(s.handleV1FixCheck))
+}
+
+func copenhagenNow() time.Time {
+	loc, err := time.LoadLocation("Europe/Copenhagen")
+	if err != nil {
+		return time.Now()
+	}
+	return time.Now().In(loc)
+}
+
+func deriveV1ChargeStatus(vv domain.VehicleView) string {
+	switch vv.Activity.Code {
+	case "charging":
+		return "charging"
+	case "finished":
+		return "target_reached"
+	case "waiting_cheap":
+		return "waiting_cheap"
+	case "plugged_idle":
+		if vv.Vehicle.ChargeMode == domain.ModePause || vv.Vehicle.ChargeMode == domain.ModeOff {
+			return "paused"
+		}
+		return "ready"
+	default:
+		if vv.Vehicle.Plugged {
+			return "ready"
+		}
+		return "disconnected"
+	}
 }
 
 func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain.User) {
@@ -49,6 +84,8 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 	settings, _ := s.db.GetSettings()
 	refundEnabled := settings["refund_enabled"] == "1" || strings.EqualFold(settings["refund_enabled"], "true")
 	refundRate, _ := strconv.ParseFloat(settings["refund_rate_kr"], 64)
+
+	totals, byVeh := s.db.LedgerStats(copenhagenNow())
 
 	vehMap := make(map[string]any, len(st.Vehicles))
 	for _, vv := range st.Vehicles {
@@ -73,7 +110,12 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 
 		var commuteAdvice any
 		if vv.Assistant != nil {
+			action := "charge_tonight"
+			if vv.Assistant.Kind == "wait_cheap" {
+				action = "wait"
+			}
 			commuteAdvice = map[string]any{
+				"action":         action,
 				"can_wait_days":  vv.Assistant.CanWaitDays,
 				"summary":        vv.Assistant.Headline,
 				"recommendation": vv.Assistant.Detail,
@@ -103,6 +145,14 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			}
 		}
 
+		var commuteCfg any = map[string]any{}
+		if v.CommuteConfigJSON != "" {
+			var parsed map[string]any
+			if json.Unmarshal([]byte(v.CommuteConfigJSON), &parsed) == nil {
+				commuteCfg = parsed
+			}
+		}
+
 		vehMap[v.ID] = map[string]any{
 			"id":                   v.ID,
 			"name":                 v.Name,
@@ -111,6 +161,7 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"capacity_kwh":         v.CapacityKwh,
 			"chemistry":            v.Chemistry,
 			"charge_mode":          string(v.ChargeMode),
+			"charge_status":        deriveV1ChargeStatus(vv),
 			"target_soc":           v.TargetSoc,
 			"effective_target_soc": vv.EffectiveTarget,
 			"session_target_soc":   v.SessionTargetSoc,
@@ -138,10 +189,13 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"next_end":             nextEnd,
 			"plan_if_plugged":      !v.Plugged && len(vv.Blocks) > 0,
 			"plan_power_kw":        vv.PlanPowerKw,
+			"plan_power_learned":   vv.PlanPowerLearned,
 			"blocks":               blocks,
 			"charge_report":        chargeReport,
 			"commute_advice":       commuteAdvice,
+			"commute_config":       commuteCfg,
 			"week_plan_enabled":    v.WeekPlanEnabled,
+			"lfp_calibration_due":  false,
 			"status_text":          vv.Activity.Label,
 		}
 	}
@@ -189,12 +243,15 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":        st.Version,
-		"updated_at":     st.UpdatedAt,
-		"price_now":      st.PriceNow,
-		"co2_now":        s.eng.CO2Now(),
-		"price_source":   st.PriceSource,
-		"currency":       st.Currency,
+		"version":      st.Version,
+		"updated_at":   st.UpdatedAt,
+		"price_now":    st.PriceNow,
+		"co2_now":      s.eng.CO2Now(),
+		"price_source": st.PriceSource,
+		"currency":     st.Currency,
+		"ha": map[string]any{
+			"connected": st.HAConnected,
+		},
 		"site": map[string]any{
 			"grid_w":              st.Site.GridW,
 			"pv_w":                st.Site.PVW,
@@ -205,6 +262,10 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"charger_total_w":     st.Site.ChargerTotalW,
 			"online":              st.Site.Online,
 			"battery_grid_locked": false,
+		},
+		"stats": map[string]any{
+			"totals":     totals,
+			"by_vehicle": byVeh,
 		},
 		"chargers":       chgMap,
 		"vehicles":       vehMap,
@@ -248,24 +309,94 @@ func (s *Server) handleV1HistorySummary(w http.ResponseWriter, _ *http.Request, 
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// Beregn dagens kørte km
-	todayPrefix := time.Now().Format("2006-01-02")
+	nowLocal := copenhagenNow()
+	todayPrefix := nowLocal.Format("2006-01-02")
+	curYear := nowLocal.Format("2006")
+	prevYear := strconv.Itoa(nowLocal.Year() - 1)
+
 	trips, _ := s.db.ListTrips(50)
 	todayKm := 0.0
-	for _, t := range trips {
+	var lastTrip any
+	var odoKm any
+	for i, t := range trips {
+		if i == 0 {
+			lastTrip = map[string]any{
+				"distance_km":    t.DistanceKm,
+				"started_at":     t.StartedAt,
+				"ended_at":       t.EndedAt,
+				"start_soc":      t.StartSoc,
+				"end_soc":        t.EndSoc,
+				"outside_temp_c": t.OutsideTempC,
+			}
+			if t.EndOdometerKm != nil {
+				odoKm = *t.EndOdometerKm
+			}
+		}
 		if strings.HasPrefix(t.StartedAt, todayPrefix) {
 			todayKm += t.DistanceKm
 		}
 	}
+
+	sessions, _ := s.db.ListSessions(500)
+	var lastCharge any
+	unpriced := 0
+	var yearKwh, prevYearKwh, prevYearCost float64
+	yearMonths := make([]map[string]any, 0, 12)
+	for i, ss := range sessions {
+		if i == 0 {
+			lastCharge = map[string]any{
+				"kwh":               math.Round(ss.Kwh*100) / 100,
+				"price":             math.Round(ss.Cost*100) / 100,
+				"price_currency":    ss.Currency,
+				"started_at":        ss.StartedAt,
+				"ended_at":          ss.EndedAt,
+				"start_battery_pct": ss.StartSoc,
+				"end_battery_pct":   ss.EndSoc,
+				"location_name":     ss.LocationName,
+			}
+		}
+		if ss.Kwh > 0.5 && ss.Cost <= 0.001 {
+			unpriced++
+		}
+	}
+	for _, m := range ov.Months {
+		if strings.HasPrefix(m.Month, curYear) {
+			yearKwh += m.Kwh
+			yearMonths = append(yearMonths, map[string]any{
+				"month":       m.Month,
+				"cost":        math.Round(m.Cost*100) / 100,
+				"kwh":         math.Round(m.Kwh*10) / 10,
+				"home_cost":   math.Round(m.Cost*100) / 100,
+				"public_cost": 0.0,
+				"charges":     m.Sessions,
+				"unpriced":    0,
+			})
+		} else if strings.HasPrefix(m.Month, prevYear) {
+			prevYearKwh += m.Kwh
+			prevYearCost += m.Cost
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sessions_count":    ov.SessionsCount,
-		"total_kwh":         math.Round(ov.TotalKwh*100) / 100,
-		"total_cost":        math.Round(ov.TotalCost*100) / 100,
-		"avg_price_per_kwh": math.Round(ov.AvgPricePerKwh*100) / 100,
-		"trips_count":       ov.TripsCount,
-		"total_km":          math.Round(ov.TotalKm*10) / 10,
-		"distance_today_km": math.Round(todayKm*10) / 10,
-		"months":            ov.Months,
+		"sessions_count":        ov.SessionsCount,
+		"total_kwh":             math.Round(ov.TotalKwh*100) / 100,
+		"total_cost":            math.Round(ov.TotalCost*100) / 100,
+		"avg_price_per_kwh":     math.Round(ov.AvgPricePerKwh*100) / 100,
+		"trips_count":           ov.TripsCount,
+		"total_km":              math.Round(ov.TotalKm*10) / 10,
+		"distance_today_km":     math.Round(todayKm*10) / 10,
+		"charges_needing_price": unpriced,
+		"last_trip":             lastTrip,
+		"last_charge":           lastCharge,
+		"odometer_km":           odoKm,
+		"months":                ov.Months,
+		"cost_chart": map[string]any{
+			"kwh":               math.Round(yearKwh*10) / 10,
+			"previous_year":     math.Round(prevYearCost*100) / 100,
+			"previous_year_kwh": math.Round(prevYearKwh*10) / 10,
+			"unpriced":          unpriced,
+			"months":            yearMonths,
+		},
 	})
 }
 
@@ -294,6 +425,114 @@ func (s *Server) handleV1VehicleSync(w http.ResponseWriter, r *http.Request, u *
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleV1CheapFill(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	id := r.PathValue("id")
+	var body struct {
+		Night  string `json:"night"`
+		Answer string `json:"answer"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if strings.EqualFold(body.Answer, "yes") {
+		if vehicles, err := s.db.ListVehicles(); err == nil {
+			for _, v := range vehicles {
+				if v.ID == id {
+					tgt := 100.0
+					v.SessionTargetSoc = &tgt
+					_ = s.db.SaveVehicle(v)
+					break
+				}
+			}
+		}
+	}
+	s.db.AppendEvent("vehicle", "info", id, fmt.Sprintf("Billig opfyldning (%s): %s af %s", body.Night, body.Answer, u.Username), "bruger", "ok")
+	s.eng.TriggerTick()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleV1PatchCharger(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	id := r.PathValue("id")
+	chargers, err := s.db.ListChargers()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var target *domain.Charger
+	for i := range chargers {
+		if chargers[i].ID == id {
+			target = &chargers[i]
+			break
+		}
+	}
+	if target == nil {
+		writeError(w, http.StatusNotFound, "Ladeboks ikke fundet")
+		return
+	}
+	var patch struct {
+		MaxCurrent      *float64 `json:"max_current"`
+		MinCurrent      *float64 `json:"min_current"`
+		ActiveVehicleID *string  `json:"active_vehicle_id"`
+		Enabled         *bool    `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		writeError(w, http.StatusBadRequest, "Ugyldig JSON")
+		return
+	}
+	if patch.MaxCurrent != nil && *patch.MaxCurrent >= 6 && *patch.MaxCurrent <= 32 {
+		target.MaxCurrentA = *patch.MaxCurrent
+	}
+	if patch.MinCurrent != nil && *patch.MinCurrent >= 6 && *patch.MinCurrent <= 16 {
+		target.MinCurrentA = *patch.MinCurrent
+	}
+	if patch.ActiveVehicleID != nil {
+		target.ActiveVehicleID = *patch.ActiveVehicleID
+	}
+	if patch.Enabled != nil {
+		target.Enabled = *patch.Enabled
+	}
+	if err := s.db.SaveCharger(*target); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.db.AppendEvent("charge", "info", target.ID, fmt.Sprintf("%s opdateret af %s (max=%.0f A)", target.Name, u.Username, target.MaxCurrentA), "bruger", "gemt")
+	s.eng.TriggerTick()
+	writeJSON(w, http.StatusOK, target)
+}
+
+func (s *Server) handleV1HABridgePush(w http.ResponseWriter, r *http.Request, _ *domain.User) {
+	var body struct {
+		Vehicles []struct {
+			VehicleID string   `json:"vehicle_id"`
+			Soc       *float64 `json:"soc"`
+			Plugged   *bool    `json:"plugged"`
+			Charging  *bool    `json:"charging"`
+		} `json:"vehicles"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "Ugyldig JSON")
+		return
+	}
+	vehicles, _ := s.db.ListVehicles()
+	for _, upd := range body.Vehicles {
+		for _, v := range vehicles {
+			if v.ID == upd.VehicleID {
+				if upd.Soc != nil {
+					v.Soc = upd.Soc
+				}
+				if upd.Plugged != nil {
+					v.Plugged = *upd.Plugged
+				}
+				if upd.Charging != nil {
+					v.Charging = *upd.Charging
+				}
+				_ = s.db.SaveVehicle(v)
+				break
+			}
+		}
+	}
+	s.eng.TriggerTick()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

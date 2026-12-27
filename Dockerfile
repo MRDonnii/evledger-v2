@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=
 
 # --- Stage 3: Minimal, hærdet runtime (~25 MB image) ---
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata tailscale
 WORKDIR /app
 COPY --from=go-build /out/evledger /usr/local/bin/evledger
 RUN mkdir -p /data/uploads /data/backups

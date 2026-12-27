@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/MRDonnii/evledger-v2/internal/domain"
@@ -674,6 +675,85 @@ func (d *DB) HistoryOverview() (*domain.HistoryOverview, error) {
 		ov.Months = append(ov.Months, *byMonth[k])
 	}
 	return ov, nil
+}
+
+// LedgerStatBucket holder i dag / denne måned / i år / total energi og omkostning (til HA Energy & v1-compat).
+type LedgerStatBucket struct {
+	EnergyTodayKwh float64 `json:"energy_today_kwh"`
+	CostToday      float64 `json:"cost_today"`
+	EnergyMonthKwh float64 `json:"energy_month_kwh"`
+	CostMonth      float64 `json:"cost_month"`
+	EnergyYearKwh  float64 `json:"energy_year_kwh"`
+	CostYear       float64 `json:"cost_year"`
+	EnergyTotalKwh float64 `json:"energy_total_kwh"`
+	CostTotal      float64 `json:"cost_total"`
+}
+
+// LedgerStats beregner samlede og per-bil nøgletal for i dag, denne måned, i år og total.
+func (d *DB) LedgerStats(nowLocal time.Time) (LedgerStatBucket, map[string]LedgerStatBucket) {
+	today := nowLocal.Format("2006-01-02")
+	month := nowLocal.Format("2006-01")
+	year := nowLocal.Format("2006")
+
+	var totals LedgerStatBucket
+	byVeh := map[string]LedgerStatBucket{}
+
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	rows, err := d.sql.Query(`SELECT vehicle_id, started_at, kwh, cost FROM charge_sessions`)
+	if err != nil {
+		return totals, byVeh
+	}
+	defer rows.Close()
+
+	add := func(b *LedgerStatBucket, started string, kwh, cost float64) {
+		b.EnergyTotalKwh += kwh
+		b.CostTotal += cost
+		if strings.HasPrefix(started, year) {
+			b.EnergyYearKwh += kwh
+			b.CostYear += cost
+		}
+		if strings.HasPrefix(started, month) {
+			b.EnergyMonthKwh += kwh
+			b.CostMonth += cost
+		}
+		if strings.HasPrefix(started, today) {
+			b.EnergyTodayKwh += kwh
+			b.CostToday += cost
+		}
+	}
+
+	for rows.Next() {
+		var vid, started string
+		var kwh, cost float64
+		if rows.Scan(&vid, &started, &kwh, &cost) != nil {
+			continue
+		}
+		add(&totals, started, kwh, cost)
+		if vid != "" {
+			b := byVeh[vid]
+			add(&b, started, kwh, cost)
+			byVeh[vid] = b
+		}
+	}
+
+	roundB := func(b LedgerStatBucket) LedgerStatBucket {
+		r2 := func(v float64) float64 { return float64(int(v*100+0.5)) / 100 }
+		b.EnergyTodayKwh = r2(b.EnergyTodayKwh)
+		b.CostToday = r2(b.CostToday)
+		b.EnergyMonthKwh = r2(b.EnergyMonthKwh)
+		b.CostMonth = r2(b.CostMonth)
+		b.EnergyYearKwh = r2(b.EnergyYearKwh)
+		b.CostYear = r2(b.CostYear)
+		b.EnergyTotalKwh = r2(b.EnergyTotalKwh)
+		b.CostTotal = r2(b.CostTotal)
+		return b
+	}
+	totals = roundB(totals)
+	for k, v := range byVeh {
+		byVeh[k] = roundB(v)
+	}
+	return totals, byVeh
 }
 
 // --- Event Log ---

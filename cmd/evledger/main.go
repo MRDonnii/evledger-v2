@@ -67,6 +67,16 @@ func main() {
 	eng := engine.New(db, ocppSrv, *ocppPort, mirror, secrets)
 	eng.Start(ctx)
 
+	// Start valgfri Tailscale HTTPS-adgang, hvis /data/tailscale/tailscaled.state findes
+	localPort := strings.TrimPrefix(*addr, ":")
+	if idx := strings.LastIndex(localPort, ":"); idx >= 0 {
+		localPort = localPort[idx+1:]
+	}
+	if localPort == "" {
+		localPort = "8782"
+	}
+	drivers.StartTailscaleServe(ctx, *dataDir, "http://127.0.0.1:"+localPort)
+
 	authMgr := auth.NewManager(db)
 	apiSrv := api.New(db, authMgr, eng, *dataDir, evledgerv2.WebFS())
 
