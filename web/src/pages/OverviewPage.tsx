@@ -6,31 +6,22 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Fan,
   Flame,
-  Gauge,
   Loader2,
-  Lock,
-  LockOpen,
   MapPin,
-  Minus,
   Pause,
-  Plus,
-  RefreshCw,
   Shield,
   SlidersHorizontal,
   Sparkles,
   Square,
-  Sun,
-  Thermometer,
-  Wind,
-  X,
   Zap,
 } from "lucide-react";
-import { api, type ChargeMode, type DashboardState, type VehicleView } from "../api/client";
+import { api, type ChargeMode, type DashboardState, type VehicleDetails, type VehicleView } from "../api/client";
 import { BatteryRing } from "../components/BatteryRing";
 import { ModalSheet } from "../components/ModalSheet";
 import { PricePlanChart } from "../components/PricePlanChart";
+import { TeslaControlCenter, type ControlCmdStatus, type ControlRunOptions } from "../components/TeslaControlCenter";
+import { TeslaHeroStage } from "../components/TeslaHeroStage";
 import { fmtKm, fmtKw, fmtKwh, fmtMoney, fmtPrice, fmtTime } from "../lib/format";
 
 interface Props {
@@ -49,7 +40,7 @@ const TONE_MAP: Record<string, { fg: string; bg: string }> = {
   muted: { fg: "var(--ink-muted)", bg: "var(--surface-2)" },
 };
 
-type CmdStatus = "idle" | "sending" | "ok" | "err";
+type CmdStatus = ControlCmdStatus;
 
 interface OptimisticControls {
   locked?: boolean;
@@ -65,14 +56,15 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const [cmdFeedback, setCmdFeedback] = useState<Record<string, { status: CmdStatus; text?: string }>>({});
   const [armedCmd, setArmedCmd] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<OptimisticControls>({});
+  const [optimisticDetails, setOptimisticDetails] = useState<Partial<VehicleDetails>>({});
+  const [flashPulse, setFlashPulse] = useState(0);
+  const [hornPulse, setHornPulse] = useState(0);
   const [sendingMode, setSendingMode] = useState<ChargeMode | null>(null);
   const [confirmedMode, setConfirmedMode] = useState<ChargeMode | null>(null);
 
   const [planOpen, setPlanOpen] = useState(false);
   const [tripOpen, setTripOpen] = useState(false);
   const [limitOpen, setLimitOpen] = useState(false);
-  const [tempBarOpen, setTempBarOpen] = useState(false);
-  const [tempDraft, setTempDraft] = useState<number>(21);
   const [showUnpluggedModes, setShowUnpluggedModes] = useState(false);
 
   const view: VehicleView | undefined =
@@ -81,18 +73,13 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const v = view?.vehicle;
   const tel = view?.telemetry;
 
-  // Ryd optimistiske overrides når bil skiftes eller frisk telemetri lander
+  // Ryd optimistiske overrides når bil skiftes
   useEffect(() => {
     setOptimistic({});
+    setOptimisticDetails({});
     setArmedCmd(null);
     setCmdFeedback({});
   }, [v?.id]);
-
-  useEffect(() => {
-    if (tel?.driver_temp_c != null) {
-      setTempDraft(Math.round(tel.driver_temp_c * 2) / 2);
-    }
-  }, [tel?.driver_temp_c]);
 
   if (!view || !v) {
     return (
@@ -118,8 +105,9 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const effClimate = optimistic.climate_on ?? tel?.climate_on ?? false;
   const effDefrost = optimistic.defrost_on ?? tel?.defrost_on ?? false;
   const effSentry = optimistic.sentry_mode ?? tel?.sentry_mode ?? false;
-  const effDriverTemp = optimistic.driver_temp_c ?? tel?.driver_temp_c ?? tempDraft;
+  const effDriverTemp = optimistic.driver_temp_c ?? tel?.driver_temp_c ?? 21;
   const effChargeLimit = Math.round(optimistic.charge_limit_soc ?? tel?.charge_limit_soc ?? v.target_soc ?? 80);
+  const effDetails: VehicleDetails = { ...(tel?.details ?? {}), ...optimisticDetails };
 
   const setTempFeedback = (key: string, status: CmdStatus, text?: string, durationMs = 2400) => {
     setCmdFeedback((prev) => ({ ...prev, [key]: { status, text } }));
@@ -145,7 +133,20 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
         }
         return next;
       });
-    }, 8000);
+    }, 10000);
+  };
+
+  const applyOptimisticDetails = (patch: Partial<VehicleDetails>) => {
+    setOptimisticDetails((prev) => ({ ...prev, ...patch }));
+    window.setTimeout(() => {
+      setOptimisticDetails((prev) => {
+        const next = { ...prev };
+        for (const k of Object.keys(patch) as (keyof VehicleDetails)[]) {
+          delete next[k];
+        }
+        return next;
+      });
+    }, 10000);
   };
 
   const setMode = async (mode: ChargeMode) => {
@@ -167,11 +168,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
     tileKey: string,
     cmd: string,
     okText: string,
-    options?: {
-      sensitive?: boolean;
-      params?: Record<string, unknown>;
-      optimisticPatch?: OptimisticControls;
-    },
+    options?: ControlRunOptions & { optimisticPatch?: OptimisticControls },
   ) => {
     const sensitive = options?.sensitive ?? false;
     if (sensitive && armedCmd !== tileKey) {
@@ -183,10 +180,19 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
     setSendingCmd(tileKey);
     setTempFeedback(tileKey, "sending", "Sender…");
 
+    // Afspil øjeblikkelig Hero-effekt for blink / horn
+    if (cmd === "flash" || cmd === "flash_lights") setFlashPulse((n) => n + 1);
+    if (cmd === "honk" || cmd === "honk_horn") setHornPulse((n) => n + 1);
+
     // Optimistisk skift med det samme (rulles tilbage ved fejl)
     const prevOpt = { ...optimistic };
-    if (options?.optimisticPatch && !state.dry_run) {
-      applyOptimistic(options.optimisticPatch);
+    const prevDet = { ...optimisticDetails };
+    const optPatch = (options?.optimisticPatch ?? options?.optimistic) as OptimisticControls | undefined;
+    if (optPatch && !state.dry_run) {
+      applyOptimistic(optPatch);
+    }
+    if (options?.detailPatch && !state.dry_run) {
+      applyOptimisticDetails(options.detailPatch);
     }
 
     try {
@@ -196,6 +202,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
       onRefresh();
     } catch (e) {
       setOptimistic(prevOpt);
+      setOptimisticDetails(prevDet);
       setTempFeedback(tileKey, "err", "Fejlede", 3000);
       onToast((e as Error).message, true);
     } finally {
@@ -220,7 +227,6 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   };
 
   const liveKw = Math.max(tel?.charger_power_kw ?? 0, (chargerView?.telemetry.power_w ?? 0) / 1000);
-  const activeSendingLabel = sendingCmd ? "Sender kommando til bilen…" : null;
 
   return (
     <div className="space-y-4">
@@ -290,23 +296,63 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           />
         </div>
 
-        {/* Bilbillede med rolig tilstandsglød */}
-        <div className="relative my-4 flex items-center justify-center min-h-[120px]">
-          <div
-            className="absolute bottom-1 w-3/4 h-8 rounded-full blur-2xl pointer-events-none"
-            style={{ background: tone.fg, opacity: 0.18 }}
-          />
-          {v.image_url ? (
-            <img
-              src={v.image_url}
-              alt={v.name}
-              className="relative max-h-[155px] w-auto object-contain rounded-xl"
-              loading="eager"
-            />
-          ) : (
-            <Car className="relative w-24 h-24 text-[var(--ink-muted)] opacity-60" strokeWidth={1.3} />
-          )}
-        </div>
+        {/* Levende Tesla Hero-scene (3D Studie + Interaktiv Top-Down med døre, bagagerum, frunk, opvarmning, sæder, TPMS) */}
+        <TeslaHeroStage
+          vehicle={v}
+          telemetry={tel}
+          details={effDetails}
+          locked={effLocked}
+          climateOn={effClimate}
+          defrostOn={effDefrost}
+          sentryOn={effSentry}
+          driverTemp={effDriverTemp}
+          isPlugged={Boolean(isPlugged)}
+          isCharging={Boolean(v.charging || liveKw > 0.4)}
+          liveKw={liveKw}
+          accentColor={tone.fg}
+          flashPulse={flashPulse}
+          hornPulse={hornPulse}
+          armedKey={armedCmd}
+          sendingKey={sendingCmd}
+          onAction={(act) => {
+            const detailPatch: Partial<VehicleDetails> | undefined =
+              act.cmd === "open_frunk"
+                ? { frunk_open: true }
+                : act.cmd === "open_trunk"
+                  ? { trunk_open: !effDetails.trunk_open }
+                  : act.cmd === "open_charge_port"
+                    ? { charge_port_open: true }
+                    : act.cmd === "close_charge_port"
+                      ? { charge_port_open: false }
+                      : undefined;
+            const optimisticPatch: OptimisticControls | undefined =
+              act.cmd === "lock" ? { locked: true } : act.cmd === "unlock" ? { locked: false } : undefined;
+            void runCommand(act.tileKey, act.cmd, act.okText, {
+              sensitive: act.sensitive,
+              params: act.params,
+              optimisticPatch,
+              detailPatch,
+            });
+          }}
+          onSeatClick={(seat, nextLevel) => {
+            const fieldMap = {
+              fl: "seat_heater_fl",
+              fr: "seat_heater_fr",
+              rl: "seat_heater_rl",
+              rc: "seat_heater_rc",
+              rr: "seat_heater_rr",
+            } as const;
+            void runCommand(`seat_${seat}`, "set_seat_heater", nextLevel === 0 ? "Sædevarme fra" : `Sædevarme trin ${nextLevel}`, {
+              params: { seat, level: nextLevel },
+              detailPatch: { [fieldMap[seat]]: nextLevel } as Partial<VehicleDetails>,
+            });
+          }}
+          onSteeringClick={(nextOn) =>
+            void runCommand("steer", nextOn ? "steering_heater_on" : "steering_heater_off", nextOn ? "Ratvarme til" : "Ratvarme fra", {
+              detailPatch: { steering_wheel_heater: nextOn },
+            })
+          }
+        />
 
         {/* Nøgletal-række */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--line)]">
@@ -336,205 +382,25 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
         )}
       </section>
 
-      {/* PRO Bilkontrol-panel med øjeblikkelig visuel feedback, per-knap spinner, bekræftelse & temperatur/ladeloft */}
+      {/* Komplet Tesla Fleet Bilkontrol-center (hurtigbjælke + 4 fulde Tesla-app faner) */}
       {v.supports_commands && (
-        <section className="ev-panel p-4 sm:p-5 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold">Bilkontrol</h2>
-              {activeSendingLabel ? (
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[var(--drive-soft)] text-[var(--drive)]">
-                  <Loader2 className="w-3 h-3 animate-spin" /> {activeSendingLabel}
-                </span>
-              ) : (
-                <span
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full"
-                  style={{
-                    background: effLocked ? "var(--charge-soft)" : "var(--warn-soft)",
-                    color: effLocked ? "var(--charge)" : "var(--warn)",
-                  }}
-                >
-                  {effLocked ? <Lock className="w-3 h-3" /> : <LockOpen className="w-3 h-3" />}
-                  {effLocked ? "Låst" : "Ulåst"}
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => setTempBarOpen((o) => !o)}
-              className="ev-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] tabular"
-            >
-              <Thermometer className="w-3.5 h-3.5 text-[var(--drive)]" />
-              {tel?.inside_temp_c != null ? (
-                <span>
-                  Kabine {Math.round(tel.inside_temp_c)}°
-                  {tel.outside_temp_c != null ? ` · Ude ${Math.round(tel.outside_temp_c)}°` : ""}
-                </span>
-              ) : (
-                <span>Temp {effDriverTemp.toFixed(1).replace(".", ",")}°</span>
-              )}
-            </button>
-          </div>
-
-          {/* 7 symmetriske, taktile kontrolfliser */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-            <ProControlTile
-              icon={effLocked ? Lock : LockOpen}
-              title={effLocked ? "Lås op" : "Lås bil"}
-              subtitle={armedCmd === "lock" ? "Tryk igen!" : effLocked ? "Låst" : "Låst op"}
-              active={!effLocked}
-              armed={armedCmd === "lock"}
-              tone={!effLocked ? "var(--warn)" : "var(--charge)"}
-              toneSoft={!effLocked ? "var(--warn-soft)" : "var(--charge-soft)"}
-              feedback={cmdFeedback["lock"]}
-              busy={sendingCmd !== null && sendingCmd !== "lock"}
-              onClick={() =>
-                effLocked
-                  ? void runCommand("lock", "unlock", "Låst op", {
-                      sensitive: true,
-                      optimisticPatch: { locked: false },
-                    })
-                  : void runCommand("lock", "lock", "Låst", {
-                      optimisticPatch: { locked: true },
-                    })
-              }
-            />
-
-            <ProControlTile
-              icon={Fan}
-              title="Klima"
-              subtitle={effClimate ? `Tændt · ${Math.round(effDriverTemp)}°` : "Slukket"}
-              active={effClimate}
-              tone="var(--drive)"
-              toneSoft="var(--drive-soft)"
-              feedback={cmdFeedback["climate"]}
-              busy={sendingCmd !== null && sendingCmd !== "climate"}
-              onClick={() =>
-                void runCommand("climate", effClimate ? "climate_off" : "climate_on", effClimate ? "Slukket" : "Tændt", {
-                  optimisticPatch: { climate_on: !effClimate, ...(effClimate ? { defrost_on: false } : {}) },
-                })
-              }
-            />
-
-            <ProControlTile
-              icon={Wind}
-              title="Afrim"
-              subtitle={effDefrost ? "Aktiv" : "Fra"}
-              active={effDefrost}
-              tone="var(--warn)"
-              toneSoft="var(--warn-soft)"
-              feedback={cmdFeedback["defrost"]}
-              busy={sendingCmd !== null && sendingCmd !== "defrost"}
-              onClick={() =>
-                void runCommand("defrost", effDefrost ? "defrost_off" : "defrost_on", effDefrost ? "Slukket" : "Afrimer", {
-                  optimisticPatch: { defrost_on: !effDefrost, ...(!effDefrost ? { climate_on: true } : {}) },
-                })
-              }
-            />
-
-            <ProControlTile
-              icon={Shield}
-              title="Sentry"
-              subtitle={effSentry ? "Aktiv" : "Fra"}
-              active={effSentry}
-              tone="var(--danger)"
-              toneSoft="var(--danger-soft)"
-              feedback={cmdFeedback["sentry"]}
-              busy={sendingCmd !== null && sendingCmd !== "sentry"}
-              onClick={() =>
-                void runCommand("sentry", effSentry ? "sentry_off" : "sentry_on", effSentry ? "Slukket" : "Aktiveret", {
-                  optimisticPatch: { sentry_mode: !effSentry },
-                })
-              }
-            />
-
-            <ProControlTile
-              icon={Gauge}
-              title="Ladeloft"
-              subtitle={`${effChargeLimit} %`}
-              active={effChargeLimit >= 95}
-              tone="var(--charge)"
-              toneSoft="var(--charge-soft)"
-              feedback={cmdFeedback["limit"]}
-              busy={sendingCmd !== null && sendingCmd !== "limit"}
-              onClick={() => setLimitOpen(true)}
-            />
-
-            <ProControlTile
-              icon={Sun}
-              title="Blink lys"
-              subtitle="Find bil"
-              active={false}
-              tone="var(--warn)"
-              toneSoft="var(--warn-soft)"
-              feedback={cmdFeedback["flash"]}
-              busy={sendingCmd !== null && sendingCmd !== "flash"}
-              onClick={() => void runCommand("flash", "flash", "Blinkede")}
-            />
-
-            <ProControlTile
-              icon={RefreshCw}
-              title="Opdatér"
-              subtitle="Væk bil"
-              active={false}
-              tone="var(--drive)"
-              toneSoft="var(--drive-soft)"
-              feedback={cmdFeedback["sync"]}
-              busy={sendingCmd !== null && sendingCmd !== "sync"}
-              onClick={() => void runWakeSync()}
-            />
-          </div>
-
-          {/* Direkte kabinetemperatur-styring (vises automatisk når Klima er tændt eller ved tryk på temp-knap) */}
-          {(effClimate || tempBarOpen) && (
-            <div className="ev-subpanel px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs">
-                <Thermometer className="w-4 h-4 text-[var(--drive)]" />
-                <span className="font-semibold">Kabinetemperatur</span>
-                {cmdFeedback["temp"]?.status === "ok" && (
-                  <span className="text-[var(--charge)] font-semibold inline-flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5" /> Sat til {tempDraft.toFixed(1).replace(".", ",")}°
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  aria-label="Sænk temperatur"
-                  onClick={() => setTempDraft((t) => Math.max(16, Math.round((t - 0.5) * 2) / 2))}
-                  className="ev-press w-9 h-9 rounded-xl bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center"
-                >
-                  <Minus className="w-4 h-4" />
-                </button>
-                <span className="w-16 text-center text-sm font-bold tabular">
-                  {tempDraft.toFixed(1).replace(".", ",")}°C
-                </span>
-                <button
-                  type="button"
-                  aria-label="Hæv temperatur"
-                  onClick={() => setTempDraft((t) => Math.min(28, Math.round((t + 0.5) * 2) / 2))}
-                  className="ev-press w-9 h-9 rounded-xl bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  disabled={sendingCmd === "temp"}
-                  onClick={() =>
-                    void runCommand("temp", "set_temperature", `${tempDraft.toFixed(1).replace(".", ",")}°`, {
-                      params: { temperature: tempDraft },
-                      optimisticPatch: { driver_temp_c: tempDraft, climate_on: true },
-                    })
-                  }
-                  className="ev-press px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--drive)] text-white min-h-[36px] inline-flex items-center gap-1.5"
-                >
-                  {sendingCmd === "temp" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                  Sæt
-                </button>
-              </div>
-            </div>
-          )}
-        </section>
+        <TeslaControlCenter
+          vehicle={v}
+          telemetry={tel}
+          details={effDetails}
+          effLocked={effLocked}
+          effClimate={effClimate}
+          effDefrost={effDefrost}
+          effSentry={effSentry}
+          effDriverTemp={effDriverTemp}
+          effChargeLimit={effChargeLimit}
+          sendingCmd={sendingCmd}
+          armedCmd={armedCmd}
+          cmdFeedback={cmdFeedback}
+          onRunCommand={(tileKey, cmd, okText, opts) => void runCommand(tileKey, cmd, okText, opts)}
+          onWakeSync={() => void runWakeSync()}
+          onOpenLimitModal={() => setLimitOpen(true)}
+        />
       )}
 
       {/* Kontekstuel ladestyring */}
@@ -762,131 +628,6 @@ function StatCell({ label, value, accent }: { label: string; value: string; acce
         {value}
       </div>
     </div>
-  );
-}
-
-function ProControlTile({
-  icon: Icon,
-  title,
-  subtitle,
-  active,
-  armed = false,
-  tone,
-  toneSoft,
-  feedback,
-  busy,
-  onClick,
-}: {
-  icon: typeof Lock;
-  title: string;
-  subtitle: string;
-  active: boolean;
-  armed?: boolean;
-  tone: string;
-  toneSoft: string;
-  feedback?: { status: CmdStatus; text?: string };
-  busy: boolean;
-  onClick: () => void;
-}) {
-  const st = feedback?.status ?? "idle";
-  const isSending = st === "sending";
-  const isOk = st === "ok";
-  const isErr = st === "err";
-
-  const borderColor = isErr
-    ? "var(--danger)"
-    : isOk
-    ? "var(--charge)"
-    : armed
-    ? "var(--warn)"
-    : isSending || active
-    ? tone
-    : "var(--line)";
-
-  const bg = isErr
-    ? "var(--danger-soft)"
-    : isOk
-    ? "var(--charge-soft)"
-    : armed
-    ? "var(--warn-soft)"
-    : active
-    ? toneSoft
-    : "var(--surface-2)";
-
-  const badgeBg = isErr
-    ? "var(--danger)"
-    : isOk
-    ? "var(--charge)"
-    : armed
-    ? "var(--warn)"
-    : active || isSending
-    ? tone
-    : "var(--surface)";
-
-  const badgeFg = isErr || isOk || armed || active || isSending ? "#ffffff" : "var(--ink-muted)";
-
-  const subText = isSending
-    ? feedback?.text || "Sender…"
-    : isOk
-    ? feedback?.text || "Udført"
-    : isErr
-    ? feedback?.text || "Fejlede"
-    : subtitle;
-
-  return (
-    <button
-      type="button"
-      disabled={busy || isSending}
-      onClick={onClick}
-      className={`ev-press p-3 rounded-2xl border text-left flex flex-col justify-between gap-2.5 min-h-[92px] relative ${
-        armed ? "ev-armed" : ""
-      } ${busy ? "opacity-60" : ""}`}
-      style={{
-        background: bg,
-        borderColor,
-        boxShadow: active || isOk ? `0 0 0 1px ${borderColor}30` : undefined,
-      }}
-    >
-      <div className="flex items-center justify-between w-full">
-        <span
-          className="w-9 h-9 rounded-xl flex items-center justify-center transition-colors shrink-0"
-          style={{ background: badgeBg, color: badgeFg }}
-        >
-          {isSending ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : isOk ? (
-            <Check className="w-4 h-4" strokeWidth={2.6} />
-          ) : isErr ? (
-            <X className="w-4 h-4" strokeWidth={2.6} />
-          ) : (
-            <Icon className="w-4 h-4" />
-          )}
-        </span>
-        {active && !isSending && !isOk && !isErr && (
-          <span className="w-2 h-2 rounded-full shrink-0" style={{ background: tone }} />
-        )}
-      </div>
-
-      <div className="min-w-0">
-        <div className="text-xs sm:text-[13px] font-semibold leading-tight truncate text-[var(--ink)]">{title}</div>
-        <div
-          className="text-[11px] font-medium leading-tight mt-0.5 truncate tabular"
-          style={{
-            color: isErr
-              ? "var(--danger)"
-              : isOk
-              ? "var(--charge)"
-              : armed
-              ? "var(--warn)"
-              : active || isSending
-              ? tone
-              : "var(--ink-muted)",
-          }}
-        >
-          {subText}
-        </div>
-      </div>
-    </button>
   );
 }
 

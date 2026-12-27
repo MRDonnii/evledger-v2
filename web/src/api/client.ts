@@ -128,6 +128,66 @@ export interface RemoteAccessStatus {
   remote_public_url: string;
 }
 
+export interface VehicleDetails {
+  door_fl?: boolean;
+  door_fr?: boolean;
+  door_rl?: boolean;
+  door_rr?: boolean;
+  frunk_open?: boolean;
+  trunk_open?: boolean;
+  window_fl?: boolean;
+  window_fr?: boolean;
+  window_rl?: boolean;
+  window_rr?: boolean;
+  charge_port_open?: boolean;
+  charge_port_latch?: string;
+
+  passenger_temp_c?: number | null;
+  climate_keeper?: string; // "off" | "on" | "dog" | "camp"
+  preconditioning?: boolean;
+  battery_heater?: boolean;
+  front_defrost?: boolean;
+  rear_defrost?: boolean;
+  bioweapon_mode?: boolean;
+  cabin_overheat?: string; // "off" | "no_fan" | "on"
+  fan_status?: number;
+  seat_heater_fl?: number;
+  seat_heater_fr?: number;
+  seat_heater_rl?: number;
+  seat_heater_rc?: number;
+  seat_heater_rr?: number;
+  auto_seat_fl?: boolean;
+  auto_seat_fr?: boolean;
+  steering_wheel_heater?: boolean;
+
+  tpms_fl?: number | null;
+  tpms_fr?: number | null;
+  tpms_rl?: number | null;
+  tpms_rr?: number | null;
+  tpms_warn_fl?: boolean;
+  tpms_warn_fr?: boolean;
+  tpms_warn_rl?: boolean;
+  tpms_warn_rr?: boolean;
+
+  charging_amps?: number | null;
+  charging_amps_max?: number | null;
+  charger_voltage?: number | null;
+  charger_phases?: number | null;
+  charge_rate_kmh?: number | null;
+  minutes_to_full?: number | null;
+  charge_energy_added?: number | null;
+  valet_mode?: boolean;
+  speed_limit_active?: boolean;
+  speed_limit_kmh?: number | null;
+  user_present?: boolean;
+  car_version?: string;
+  sw_update_status?: string;
+  sw_update_version?: string;
+  sw_update_download_pct?: number;
+  sw_update_install_pct?: number;
+  fleet_connected?: boolean;
+}
+
 export interface VehicleTelemetry {
   vehicle_id: string;
   awake: boolean;
@@ -147,6 +207,7 @@ export interface VehicleTelemetry {
   charger_power_kw?: number | null;
   is_home?: boolean | null;
   location_name?: string;
+  details?: VehicleDetails | null;
   updated_at: string;
 }
 

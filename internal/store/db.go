@@ -306,6 +306,13 @@ ALTER TABLE vehicles ADD COLUMN notify_evening_warning INTEGER NOT NULL DEFAULT 
 ALTER TABLE vehicles ADD COLUMN notify_cheap_fill INTEGER NOT NULL DEFAULT 1;
 `,
 	},
+	{
+		version: 3,
+		name:    "rich_vehicle_telemetry",
+		sql: `
+ALTER TABLE vehicle_telemetry ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}';
+`,
+	},
 }
 
 func (d *DB) migrate() error {

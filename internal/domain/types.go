@@ -134,27 +134,93 @@ type SolarSite struct {
 	CreatedAt       string  `json:"created_at,omitempty"`
 }
 
-// VehicleTelemetry er seneste målte live-telemetri for en bil (ren tabel i v2, ikke JSON-blob).
+// VehicleDetails indeholder udvidet live-tilstand fra Tesla Owner/Fleet API eller HA (døre, bagagerum, klima, sæder, TPMS, software).
+type VehicleDetails struct {
+	// Åbninger & karosseri
+	DoorFL          bool   `json:"door_fl,omitempty"`
+	DoorFR          bool   `json:"door_fr,omitempty"`
+	DoorRL          bool   `json:"door_rl,omitempty"`
+	DoorRR          bool   `json:"door_rr,omitempty"`
+	FrunkOpen       bool   `json:"frunk_open,omitempty"`
+	TrunkOpen       bool   `json:"trunk_open,omitempty"`
+	WindowFL        bool   `json:"window_fl,omitempty"`
+	WindowFR        bool   `json:"window_fr,omitempty"`
+	WindowRL        bool   `json:"window_rl,omitempty"`
+	WindowRR        bool   `json:"window_rr,omitempty"`
+	ChargePortOpen  bool   `json:"charge_port_open,omitempty"`
+	ChargePortLatch string `json:"charge_port_latch,omitempty"`
+
+	// Klima, varme & sæder
+	PassengerTempC      *float64 `json:"passenger_temp_c,omitempty"`
+	ClimateKeeper       string   `json:"climate_keeper,omitempty"` // "off" | "on" | "dog" | "camp"
+	Preconditioning     bool     `json:"preconditioning,omitempty"`
+	BatteryHeater       bool     `json:"battery_heater,omitempty"`
+	FrontDefrost        bool     `json:"front_defrost,omitempty"`
+	RearDefrost         bool     `json:"rear_defrost,omitempty"`
+	BioweaponMode       bool     `json:"bioweapon_mode,omitempty"`
+	CabinOverheat       string   `json:"cabin_overheat,omitempty"` // "off" | "no_fan" | "on"
+	FanStatus           int      `json:"fan_status,omitempty"`
+	SeatHeaterFL        int      `json:"seat_heater_fl,omitempty"`
+	SeatHeaterFR        int      `json:"seat_heater_fr,omitempty"`
+	SeatHeaterRL        int      `json:"seat_heater_rl,omitempty"`
+	SeatHeaterRC        int      `json:"seat_heater_rc,omitempty"`
+	SeatHeaterRR        int      `json:"seat_heater_rr,omitempty"`
+	AutoSeatFL          bool     `json:"auto_seat_fl,omitempty"`
+	AutoSeatFR          bool     `json:"auto_seat_fr,omitempty"`
+	SteeringWheelHeater bool     `json:"steering_wheel_heater,omitempty"`
+
+	// Dæktryk (TPMS i bar)
+	TpmsFL     *float64 `json:"tpms_fl,omitempty"`
+	TpmsFR     *float64 `json:"tpms_fr,omitempty"`
+	TpmsRL     *float64 `json:"tpms_rl,omitempty"`
+	TpmsRR     *float64 `json:"tpms_rr,omitempty"`
+	TpmsWarnFL bool     `json:"tpms_warn_fl,omitempty"`
+	TpmsWarnFR bool     `json:"tpms_warn_fr,omitempty"`
+	TpmsWarnRL bool     `json:"tpms_warn_rl,omitempty"`
+	TpmsWarnRR bool     `json:"tpms_warn_rr,omitempty"`
+
+	// Opladning, sikkerhed & software
+	ChargingAmps      *int     `json:"charging_amps,omitempty"`
+	ChargingAmpsMax   *int     `json:"charging_amps_max,omitempty"`
+	ChargerVoltage    *int     `json:"charger_voltage,omitempty"`
+	ChargerPhases     *int     `json:"charger_phases,omitempty"`
+	ChargeRateKmh     *float64 `json:"charge_rate_kmh,omitempty"`
+	MinutesToFull     *int     `json:"minutes_to_full,omitempty"`
+	ChargeEnergyAdded *float64 `json:"charge_energy_added,omitempty"`
+	ValetMode         bool     `json:"valet_mode,omitempty"`
+	SpeedLimitActive  bool     `json:"speed_limit_active,omitempty"`
+	SpeedLimitKmh     *float64 `json:"speed_limit_kmh,omitempty"`
+	UserPresent       bool     `json:"user_present,omitempty"`
+	CarVersion        string   `json:"car_version,omitempty"`
+	SwUpdateStatus    string   `json:"sw_update_status,omitempty"`
+	SwUpdateVersion   string   `json:"sw_update_version,omitempty"`
+	SwUpdateDownload  int      `json:"sw_update_download_pct,omitempty"`
+	SwUpdateInstall   int      `json:"sw_update_install_pct,omitempty"`
+	FleetConnected    bool     `json:"fleet_connected,omitempty"`
+}
+
+// VehicleTelemetry er seneste målte live-telemetri for en bil (ren tabel i v2).
 type VehicleTelemetry struct {
-	VehicleID       string   `json:"vehicle_id"`
-	Awake           bool     `json:"awake"`
-	Locked          *bool    `json:"locked,omitempty"`
-	ClimateOn       *bool    `json:"climate_on,omitempty"`
-	SentryMode      *bool    `json:"sentry_mode,omitempty"`
-	DefrostOn       *bool    `json:"defrost_on,omitempty"`
-	InsideTempC     *float64 `json:"inside_temp_c,omitempty"`
-	OutsideTempC    *float64 `json:"outside_temp_c,omitempty"`
-	DriverTempC     *float64 `json:"driver_temp_c,omitempty"`
-	OdometerKm      *float64 `json:"odometer_km,omitempty"`
-	ShiftState      string   `json:"shift_state,omitempty"`
-	SpeedKmh        *float64 `json:"speed_kmh,omitempty"`
-	Latitude        *float64 `json:"latitude,omitempty"`
-	Longitude       *float64 `json:"longitude,omitempty"`
-	ChargeLimitSoc  *float64 `json:"charge_limit_soc,omitempty"`
-	ChargerPowerKw  *float64 `json:"charger_power_kw,omitempty"`
-	IsHome          *bool    `json:"is_home,omitempty"`
-	LocationName    string   `json:"location_name,omitempty"`
-	UpdatedAt       string   `json:"updated_at"`
+	VehicleID      string          `json:"vehicle_id"`
+	Awake          bool            `json:"awake"`
+	Locked         *bool           `json:"locked,omitempty"`
+	ClimateOn      *bool           `json:"climate_on,omitempty"`
+	SentryMode     *bool           `json:"sentry_mode,omitempty"`
+	DefrostOn      *bool           `json:"defrost_on,omitempty"`
+	InsideTempC    *float64        `json:"inside_temp_c,omitempty"`
+	OutsideTempC   *float64        `json:"outside_temp_c,omitempty"`
+	DriverTempC    *float64        `json:"driver_temp_c,omitempty"`
+	OdometerKm     *float64        `json:"odometer_km,omitempty"`
+	ShiftState     string          `json:"shift_state,omitempty"`
+	SpeedKmh       *float64        `json:"speed_kmh,omitempty"`
+	Latitude       *float64        `json:"latitude,omitempty"`
+	Longitude      *float64        `json:"longitude,omitempty"`
+	ChargeLimitSoc *float64        `json:"charge_limit_soc,omitempty"`
+	ChargerPowerKw *float64        `json:"charger_power_kw,omitempty"`
+	IsHome         *bool           `json:"is_home,omitempty"`
+	LocationName   string          `json:"location_name,omitempty"`
+	Details        *VehicleDetails `json:"details,omitempty"`
+	UpdatedAt      string          `json:"updated_at"`
 }
 
 // Charger er en ladeboks (Zaptec, go-e, OCPP, HA-bridge, Simulator).

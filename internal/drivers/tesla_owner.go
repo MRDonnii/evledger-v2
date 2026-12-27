@@ -314,24 +314,82 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 	var raw struct {
 		Response struct {
 			ChargeState struct {
-				UsableBatteryLevel *float64 `json:"usable_battery_level"`
-				BatteryLevel       *float64 `json:"battery_level"`
-				BatteryRange       *float64 `json:"battery_range"`
-				ChargingState      string   `json:"charging_state"`
-				ChargeLimitSoc     *float64 `json:"charge_limit_soc"`
-				ChargerPower       *float64 `json:"charger_power"`
+				UsableBatteryLevel      *float64 `json:"usable_battery_level"`
+				BatteryLevel            *float64 `json:"battery_level"`
+				BatteryRange            *float64 `json:"battery_range"`
+				ChargingState           string   `json:"charging_state"`
+				ChargeLimitSoc          *float64 `json:"charge_limit_soc"`
+				ChargerPower            *float64 `json:"charger_power"`
+				ChargePortDoorOpen      bool     `json:"charge_port_door_open"`
+				ChargePortLatch         string   `json:"charge_port_latch"`
+				ChargeCurrentRequest    *int     `json:"charge_current_request"`
+				ChargeCurrentRequestMax *int     `json:"charge_current_request_max"`
+				ChargerVoltage          *int     `json:"charger_voltage"`
+				ChargerPhases           *int     `json:"charger_phases"`
+				ChargeRate              *float64 `json:"charge_rate"`
+				MinutesToFullCharge     *int     `json:"minutes_to_full_charge"`
+				ChargeEnergyAdded       *float64 `json:"charge_energy_added"`
+				BatteryHeaterOn         bool     `json:"battery_heater_on"`
 			} `json:"charge_state"`
 			VehicleState struct {
-				Odometer   *float64 `json:"odometer"`
-				Locked     *bool    `json:"locked"`
-				SentryMode *bool    `json:"sentry_mode"`
+				Odometer       *float64 `json:"odometer"`
+				Locked         *bool    `json:"locked"`
+				SentryMode     *bool    `json:"sentry_mode"`
+				ValetMode      bool     `json:"valet_mode"`
+				IsUserPresent  bool     `json:"is_user_present"`
+				CarVersion     string   `json:"car_version"`
+				DF             int      `json:"df"`
+				DR             int      `json:"dr"`
+				PF             int      `json:"pf"`
+				PR             int      `json:"pr"`
+				FT             int      `json:"ft"`
+				RT             int      `json:"rt"`
+				FDWindow       int      `json:"fd_window"`
+				FPWindow       int      `json:"fp_window"`
+				RDWindow       int      `json:"rd_window"`
+				RPWindow       int      `json:"rp_window"`
+				TpmsPressureFL *float64 `json:"tpms_pressure_fl"`
+				TpmsPressureFR *float64 `json:"tpms_pressure_fr"`
+				TpmsPressureRL *float64 `json:"tpms_pressure_rl"`
+				TpmsPressureRR *float64 `json:"tpms_pressure_rr"`
+				TpmsWarnFL     bool     `json:"tpms_soft_warning_fl"`
+				TpmsWarnFR     bool     `json:"tpms_soft_warning_fr"`
+				TpmsWarnRL     bool     `json:"tpms_soft_warning_rl"`
+				TpmsWarnRR     bool     `json:"tpms_soft_warning_rr"`
+				SpeedLimitMode struct {
+					Active          bool     `json:"active"`
+					CurrentLimitMph *float64 `json:"current_limit_mph"`
+				} `json:"speed_limit_mode"`
+				SoftwareUpdate struct {
+					Status       string `json:"status"`
+					Version      string `json:"version"`
+					DownloadPerc int    `json:"download_perc"`
+					InstallPerc  int    `json:"install_perc"`
+				} `json:"software_update"`
 			} `json:"vehicle_state"`
 			ClimateState struct {
-				InsideTemp        *float64 `json:"inside_temp"`
-				OutsideTemp       *float64 `json:"outside_temp"`
-				DriverTempSetting *float64 `json:"driver_temp_setting"`
-				IsClimateOn       *bool    `json:"is_climate_on"`
-				DefrostMode       *int     `json:"defrost_mode"`
+				InsideTemp              *float64 `json:"inside_temp"`
+				OutsideTemp             *float64 `json:"outside_temp"`
+				DriverTempSetting       *float64 `json:"driver_temp_setting"`
+				PassengerTempSetting    *float64 `json:"passenger_temp_setting"`
+				IsClimateOn             *bool    `json:"is_climate_on"`
+				DefrostMode             *int     `json:"defrost_mode"`
+				IsFrontDefrosterOn      bool     `json:"is_front_defroster_on"`
+				IsRearDefrosterOn       bool     `json:"is_rear_defroster_on"`
+				IsPreconditioning       bool     `json:"is_preconditioning"`
+				BatteryHeater           bool     `json:"battery_heater"`
+				ClimateKeeperMode       string   `json:"climate_keeper_mode"`
+				CabinOverheatProtection string   `json:"cabin_overheat_protection"`
+				BioweaponMode           bool     `json:"bioweapon_mode"`
+				FanStatus               int      `json:"fan_status"`
+				SeatHeaterLeft          int      `json:"seat_heater_left"`
+				SeatHeaterRight         int      `json:"seat_heater_right"`
+				SeatHeaterRearLeft      int      `json:"seat_heater_rear_left"`
+				SeatHeaterRearCenter    int      `json:"seat_heater_rear_center"`
+				SeatHeaterRearRight     int      `json:"seat_heater_rear_right"`
+				AutoSeatClimateLeft     bool     `json:"auto_seat_climate_left"`
+				AutoSeatClimateRight    bool     `json:"auto_seat_climate_right"`
+				SteeringWheelHeater     bool     `json:"steering_wheel_heater"`
 			} `json:"climate_state"`
 			DriveState struct {
 				ShiftState      string   `json:"shift_state"`
@@ -407,6 +465,87 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 		}
 	}
 
+	var chargeRateKmh *float64
+	if cs.ChargeRate != nil {
+		v := math.Round(*cs.ChargeRate*1.60934*10) / 10
+		chargeRateKmh = &v
+	}
+	var speedLimitKmh *float64
+	if vs.SpeedLimitMode.CurrentLimitMph != nil {
+		v := math.Round(*vs.SpeedLimitMode.CurrentLimitMph * 1.60934)
+		speedLimitKmh = &v
+	}
+	cop := strings.ToLower(strings.TrimSpace(cl.CabinOverheatProtection))
+	switch cop {
+	case "nofanonly", "no_fan", "fan_only":
+		cop = "no_fan"
+	case "on":
+		cop = "on"
+	default:
+		cop = "off"
+	}
+	keeper := strings.ToLower(strings.TrimSpace(cl.ClimateKeeperMode))
+	if keeper == "" {
+		keeper = "off"
+	}
+
+	details := &domain.VehicleDetails{
+		DoorFL:              vs.DF != 0,
+		DoorFR:              vs.PF != 0,
+		DoorRL:              vs.DR != 0,
+		DoorRR:              vs.PR != 0,
+		FrunkOpen:           vs.FT != 0,
+		TrunkOpen:           vs.RT != 0,
+		WindowFL:            vs.FDWindow != 0,
+		WindowFR:            vs.FPWindow != 0,
+		WindowRL:            vs.RDWindow != 0,
+		WindowRR:            vs.RPWindow != 0,
+		ChargePortOpen:      cs.ChargePortDoorOpen,
+		ChargePortLatch:     cs.ChargePortLatch,
+		PassengerTempC:      roundPtr(cl.PassengerTempSetting, 1),
+		ClimateKeeper:       keeper,
+		Preconditioning:     cl.IsPreconditioning,
+		BatteryHeater:       cl.BatteryHeater || cs.BatteryHeaterOn,
+		FrontDefrost:        cl.IsFrontDefrosterOn || (defrostOn != nil && *defrostOn),
+		RearDefrost:         cl.IsRearDefrosterOn || (defrostOn != nil && *defrostOn),
+		BioweaponMode:       cl.BioweaponMode,
+		CabinOverheat:       cop,
+		FanStatus:           cl.FanStatus,
+		SeatHeaterFL:        cl.SeatHeaterLeft,
+		SeatHeaterFR:        cl.SeatHeaterRight,
+		SeatHeaterRL:        cl.SeatHeaterRearLeft,
+		SeatHeaterRC:        cl.SeatHeaterRearCenter,
+		SeatHeaterRR:        cl.SeatHeaterRearRight,
+		AutoSeatFL:          cl.AutoSeatClimateLeft,
+		AutoSeatFR:          cl.AutoSeatClimateRight,
+		SteeringWheelHeater: cl.SteeringWheelHeater,
+		TpmsFL:              roundPtr(vs.TpmsPressureFL, 2),
+		TpmsFR:              roundPtr(vs.TpmsPressureFR, 2),
+		TpmsRL:              roundPtr(vs.TpmsPressureRL, 2),
+		TpmsRR:              roundPtr(vs.TpmsPressureRR, 2),
+		TpmsWarnFL:          vs.TpmsWarnFL,
+		TpmsWarnFR:          vs.TpmsWarnFR,
+		TpmsWarnRL:          vs.TpmsWarnRL,
+		TpmsWarnRR:          vs.TpmsWarnRR,
+		ChargingAmps:        cs.ChargeCurrentRequest,
+		ChargingAmpsMax:     cs.ChargeCurrentRequestMax,
+		ChargerVoltage:      cs.ChargerVoltage,
+		ChargerPhases:       cs.ChargerPhases,
+		ChargeRateKmh:       chargeRateKmh,
+		MinutesToFull:       cs.MinutesToFullCharge,
+		ChargeEnergyAdded:   roundPtr(cs.ChargeEnergyAdded, 2),
+		ValetMode:           vs.ValetMode,
+		SpeedLimitActive:    vs.SpeedLimitMode.Active,
+		SpeedLimitKmh:       speedLimitKmh,
+		UserPresent:         vs.IsUserPresent,
+		CarVersion:          strings.Split(vs.CarVersion, " ")[0],
+		SwUpdateStatus:      vs.SoftwareUpdate.Status,
+		SwUpdateVersion:     vs.SoftwareUpdate.Version,
+		SwUpdateDownload:    vs.SoftwareUpdate.DownloadPerc,
+		SwUpdateInstall:     vs.SoftwareUpdate.InstallPerc,
+		FleetConnected:      t.SupportsCommands(),
+	}
+
 	tel := domain.VehicleTelemetry{
 		VehicleID:      t.vehicleID,
 		Awake:          true,
@@ -426,6 +565,7 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 		ChargerPowerKw: cs.ChargerPower,
 		IsHome:         isHome,
 		LocationName:   locName,
+		Details:        details,
 		UpdatedAt:      now.Format(time.RFC3339),
 	}
 
@@ -472,6 +612,14 @@ func (t *TeslaOwnerClient) asleepSnapshot() *VehiclePollResult {
 	f := false
 	tel.ClimateOn = &f
 	tel.DefrostOn = &f
+	if tel.Details == nil {
+		tel.Details = &domain.VehicleDetails{}
+	}
+	tel.Details.Preconditioning = false
+	tel.Details.FrontDefrost = false
+	tel.Details.RearDefrost = false
+	tel.Details.FanStatus = 0
+	tel.Details.FleetConnected = cfgString(t.cfg, "fleetAccessToken", "fleetRefreshToken") != ""
 	tel.UpdatedAt = now.Format(time.RFC3339)
 
 	res := &VehiclePollResult{

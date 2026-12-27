@@ -138,6 +138,155 @@ select:focus-visible {
   outline-offset: 2px;
 }
 
+/* Tesla Hero-kort animationer (opvarmning, køling, afrimning, døre, opladning, blink, horn, sentry) */
+@keyframes ev-airflow-down {
+  0% {
+    stroke-dashoffset: 48;
+    opacity: 0.15;
+  }
+  35% {
+    opacity: 0.95;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.1;
+  }
+}
+
+@keyframes ev-heat-rise {
+  0% {
+    transform: translateY(10px) scaleY(0.85);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.85;
+  }
+  75% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translateY(-20px) scaleY(1.1);
+    opacity: 0;
+  }
+}
+
+@keyframes ev-cable-flow {
+  0% {
+    stroke-dashoffset: 64;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ev-beam-flash {
+  0%, 100% {
+    opacity: 0;
+  }
+  12%, 28% {
+    opacity: 1;
+  }
+  40% {
+    opacity: 0.08;
+  }
+  55%, 74% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 0;
+  }
+}
+
+@keyframes ev-horn-wave {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes ev-sentry-radar {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ev-soft-breathe {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+@keyframes ev-vent-breeze {
+  0% {
+    stroke-dashoffset: 18;
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.95;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.25;
+  }
+}
+
+.ev-anim-airflow {
+  stroke-dasharray: 12 12;
+  animation: ev-airflow-down 1.45s linear infinite;
+}
+
+.ev-anim-heat-rise {
+  animation: ev-heat-rise 2.4s ease-in-out infinite;
+}
+
+.ev-anim-cable {
+  stroke-dasharray: 14 18;
+  animation: ev-cable-flow 1.15s linear infinite;
+}
+
+.ev-anim-beam {
+  animation: ev-beam-flash 1.4s ease-in-out forwards;
+}
+
+.ev-anim-horn {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ev-horn-wave 0.9s ease-out infinite;
+}
+
+.ev-anim-sentry-radar {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ev-sentry-radar 4.5s linear infinite;
+}
+
+.ev-anim-breathe {
+  animation: ev-soft-breathe 2.1s ease-in-out infinite;
+}
+
+.ev-anim-vent {
+  stroke-dasharray: 5 4;
+  animation: ev-vent-breeze 1.4s linear infinite;
+}
+
+.ev-door-hinge {
+  transition: transform 0.62s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
+}
+
+.ev-hatch-slide {
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.4s ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

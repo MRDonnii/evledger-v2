@@ -378,16 +378,17 @@ func (d *DB) GetVehicleTelemetry(vehicleID string) (*domain.VehicleTelemetry, er
 	var awake int
 	var locked, climate, sentry, defrost, isHome sql.NullInt64
 	var inT, outT, drvT, odo, spd, lat, lon, lim, pwr sql.NullFloat64
+	var detailsRaw string
 	err := d.sql.QueryRow(`
 		SELECT vehicle_id, awake, locked, climate_on, sentry_mode, defrost_on,
 		       inside_temp_c, outside_temp_c, driver_temp_c, odometer_km, shift_state,
 		       speed_kmh, latitude, longitude, charge_limit_soc, charger_power_kw,
-		       is_home, location_name, updated_at
+		       is_home, location_name, COALESCE(details_json, '{}'), updated_at
 		FROM vehicle_telemetry WHERE vehicle_id = ?`, vehicleID,
 	).Scan(
 		&t.VehicleID, &awake, &locked, &climate, &sentry, &defrost,
 		&inT, &outT, &drvT, &odo, &t.ShiftState, &spd, &lat, &lon, &lim, &pwr,
-		&isHome, &t.LocationName, &t.UpdatedAt,
+		&isHome, &t.LocationName, &detailsRaw, &t.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -410,19 +411,31 @@ func (d *DB) GetVehicleTelemetry(vehicleID string) (*domain.VehicleTelemetry, er
 	t.Longitude = ptrFloat(lon)
 	t.ChargeLimitSoc = ptrFloat(lim)
 	t.ChargerPowerKw = ptrFloat(pwr)
+	if detailsRaw != "" && detailsRaw != "{}" {
+		var det domain.VehicleDetails
+		if json.Unmarshal([]byte(detailsRaw), &det) == nil {
+			t.Details = &det
+		}
+	}
 	return &t, nil
 }
 
 func (d *DB) SaveVehicleTelemetry(t domain.VehicleTelemetry) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	detailsRaw := "{}"
+	if t.Details != nil {
+		if b, err := json.Marshal(t.Details); err == nil {
+			detailsRaw = string(b)
+		}
+	}
 	_, err := d.sql.Exec(`
 		INSERT INTO vehicle_telemetry (
 			vehicle_id, awake, locked, climate_on, sentry_mode, defrost_on,
 			inside_temp_c, outside_temp_c, driver_temp_c, odometer_km, shift_state,
 			speed_kmh, latitude, longitude, charge_limit_soc, charger_power_kw,
-			is_home, location_name, updated_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			is_home, location_name, details_json, updated_at
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(vehicle_id) DO UPDATE SET
 			awake=excluded.awake, locked=excluded.locked, climate_on=excluded.climate_on,
 			sentry_mode=excluded.sentry_mode, defrost_on=excluded.defrost_on,
@@ -431,11 +444,12 @@ func (d *DB) SaveVehicleTelemetry(t domain.VehicleTelemetry) error {
 			shift_state=excluded.shift_state, speed_kmh=excluded.speed_kmh,
 			latitude=excluded.latitude, longitude=excluded.longitude,
 			charge_limit_soc=excluded.charge_limit_soc, charger_power_kw=excluded.charger_power_kw,
-			is_home=excluded.is_home, location_name=excluded.location_name, updated_at=excluded.updated_at`,
+			is_home=excluded.is_home, location_name=excluded.location_name,
+			details_json=excluded.details_json, updated_at=excluded.updated_at`,
 		t.VehicleID, boolInt(t.Awake), nullBool(t.Locked), nullBool(t.ClimateOn), nullBool(t.SentryMode), nullBool(t.DefrostOn),
 		nullFloat(t.InsideTempC), nullFloat(t.OutsideTempC), nullFloat(t.DriverTempC), nullFloat(t.OdometerKm), t.ShiftState,
 		nullFloat(t.SpeedKmh), nullFloat(t.Latitude), nullFloat(t.Longitude), nullFloat(t.ChargeLimitSoc), nullFloat(t.ChargerPowerKw),
-		nullBool(t.IsHome), t.LocationName, t.UpdatedAt,
+		nullBool(t.IsHome), t.LocationName, detailsRaw, t.UpdatedAt,
 	)
 	return err
 }

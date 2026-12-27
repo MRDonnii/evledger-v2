@@ -16,7 +16,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.5"
+const AppVersion = "2.0.0-beta.6"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -847,7 +847,7 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 				_ = e.db.SaveVehicle(*v)
 
 				tel := res.Telemetry
-				// Bevar seneste kendte GPS, temperaturer, odometer og låsestatus fra DB hvis bilen sover efter opstart
+				// Bevar seneste kendte GPS, temperaturer, odometer, detaljer og låsestatus fra DB hvis bilen sover efter opstart
 				if !res.Awake {
 					if prev, err := e.db.GetVehicleTelemetry(v.ID); err == nil && prev != nil {
 						if tel.Latitude == nil {
@@ -883,9 +883,22 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 						if tel.ChargeLimitSoc == nil {
 							tel.ChargeLimitSoc = prev.ChargeLimitSoc
 						}
+						if prev.Details != nil {
+							cp := *prev.Details
+							cp.Preconditioning = false
+							cp.FrontDefrost = false
+							cp.RearDefrost = false
+							cp.FanStatus = 0
+							cp.FleetConnected = tc.SupportsCommands()
+							tel.Details = &cp
+						}
 					}
+					e.mergeHAControls(ctx, v.HAConfigJSON, &tel)
 				}
-				e.mergeHAControls(ctx, v.HAConfigJSON, &tel)
+				if tel.Details == nil {
+					tel.Details = &domain.VehicleDetails{}
+				}
+				tel.Details.FleetConnected = tc.SupportsCommands()
 				_ = e.db.SaveVehicleTelemetry(tel)
 				return &tel
 			}
@@ -1071,7 +1084,7 @@ func (e *Engine) executeChargerCommand(ctx context.Context, ch domain.Charger, a
 	return fmt.Errorf("live styring for driver %q understøtter ikke %s", ch.Driver, action)
 }
 
-// SendVehicleCommand udfører en bruger-initieret bilkommando (via HA) med respekt for Dry-Run.
+// SendVehicleCommand udfører en bruger-initieret bilkommando (direkte via signeret Tesla Fleet API, med HA som fallback).
 func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command string, params map[string]any, actor string) (string, error) {
 	if e.State().DryRun {
 		e.db.AppendEvent("dry_run", "info", vehicleID, fmt.Sprintf("Bilkommando '%s' (af %s) simuleret", command, actor), "dry_run", "ikke sendt")
@@ -1091,28 +1104,44 @@ func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command stri
 	if veh == nil {
 		return "", fmt.Errorf("bil ikke fundet")
 	}
-	if e.ha == nil || !e.ha.Configured() {
-		return "", fmt.Errorf("Home Assistant ikke konfigureret til bilkommandoer")
+
+	via := "HA"
+	var cmdErr error
+	tc := e.teslaFor(*veh)
+	if tc != nil && tc.SupportsCommands() {
+		via = "Tesla Fleet"
+		cmdErr = tc.SendFleetCommand(ctx, command, params)
+	} else if e.ha != nil && e.ha.Configured() {
+		cmdErr = e.ha.SendVehicleCommand(ctx, veh.HAConfigJSON, command, params)
+	} else {
+		return "", fmt.Errorf("hverken Tesla Fleet eller Home Assistant er konfigureret til bilkommandoer")
 	}
-	if err := e.ha.SendVehicleCommand(ctx, veh.HAConfigJSON, command, params); err != nil {
-		e.db.AppendEvent("vehicle", "error", vehicleID, fmt.Sprintf("Kommando '%s' fejlede", command), actor, err.Error())
-		return "", err
+	if cmdErr != nil {
+		e.db.AppendEvent("vehicle", "error", vehicleID, fmt.Sprintf("Kommando '%s' via %s fejlede", command, via), actor, cmdErr.Error())
+		return "", cmdErr
 	}
-	// Opdatér bilens telemetri optimistisk med det samme så brugeren straks ser knappen skifte tilstand,
-	// og følg op med 2 hurtige HA-tjek efter 2,5s og 6s så den rigtige status fra bilen bekræftes.
+
+	// Opdatér bilens telemetri optimistisk med det samme så brugeren straks ser knapper og bil-animation skifte tilstand,
+	// og følg op med friske polls efter 3s og 8s så den rigtige status fra bilen bekræftes.
 	e.applyOptimisticCommand(vehicleID, command, params)
-	if tc := e.teslaFor(*veh); tc != nil && tc.Configured() {
+	if tc != nil && tc.Configured() {
 		tc.PollFast(5 * time.Minute)
 	}
-	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("Kommando '%s' sendt til %s af %s", command, veh.Name, actor), "bruger", "ok")
+	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("Kommando '%s' sendt til %s via %s af %s", command, veh.Name, via, actor), "bruger", "ok")
 	e.TriggerTick()
 	go func() {
-		time.Sleep(2500 * time.Millisecond)
+		time.Sleep(3 * time.Second)
+		if tc != nil && tc.Configured() {
+			tc.PollFast(5 * time.Minute)
+		}
 		e.TriggerTick()
-		time.Sleep(3500 * time.Millisecond)
+		time.Sleep(5 * time.Second)
+		if tc != nil && tc.Configured() {
+			tc.PollFast(5 * time.Minute)
+		}
 		e.TriggerTick()
 	}()
-	return "Kommando sendt til " + veh.Name, nil
+	return fmt.Sprintf("Udført på %s (%s)", veh.Name, via), nil
 }
 
 func (e *Engine) mergeHAControls(ctx context.Context, haConfigJSON string, tel *domain.VehicleTelemetry) bool {
@@ -1155,35 +1184,126 @@ func (e *Engine) applyOptimisticCommand(vehicleID, command string, params map[st
 	if tel == nil {
 		tel = &domain.VehicleTelemetry{VehicleID: vehicleID}
 	}
+	if tel.Details == nil {
+		tel.Details = &domain.VehicleDetails{}
+	}
+	det := tel.Details
 	t, f := true, false
 	changed := true
-	switch command {
+	switch strings.ToLower(strings.TrimSpace(command)) {
 	case "lock", "door_lock":
 		tel.Locked = &t
 	case "unlock", "door_unlock":
 		tel.Locked = &f
+	case "open_frunk":
+		det.FrunkOpen = true
+	case "open_trunk", "actuate_trunk":
+		det.TrunkOpen = !det.TrunkOpen
+	case "close_trunk":
+		det.TrunkOpen = false
+	case "vent_windows":
+		det.WindowFL, det.WindowFR, det.WindowRL, det.WindowRR = true, true, true, true
+	case "close_windows":
+		det.WindowFL, det.WindowFR, det.WindowRL, det.WindowRR = false, false, false, false
+	case "open_charge_port":
+		det.ChargePortOpen = true
+	case "close_charge_port":
+		det.ChargePortOpen = false
 	case "climate_on":
 		tel.ClimateOn = &t
 	case "climate_off":
 		tel.ClimateOn = &f
 		tel.DefrostOn = &f
+		det.FrontDefrost = false
+		det.RearDefrost = false
+		det.Preconditioning = false
+		det.ClimateKeeper = "off"
 	case "defrost_on":
 		tel.DefrostOn = &t
 		tel.ClimateOn = &t
+		det.FrontDefrost = true
+		det.RearDefrost = true
+		det.Preconditioning = true
 	case "defrost_off":
 		tel.DefrostOn = &f
+		det.FrontDefrost = false
+		det.RearDefrost = false
 	case "sentry_on":
 		tel.SentryMode = &t
 	case "sentry_off":
 		tel.SentryMode = &f
-	case "set_temperature":
-		for _, k := range []string{"temp", "temperature", "value"} {
+	case "set_temperature", "set_temps":
+		for _, k := range []string{"driver_temp", "temp", "temperature", "value"} {
 			if raw, ok := params[k]; ok {
 				if v, ok := raw.(float64); ok && v >= 15 && v <= 28 {
 					tel.DriverTempC = &v
 					tel.ClimateOn = &t
 					break
 				}
+			}
+		}
+		if raw, ok := params["passenger_temp"]; ok {
+			if v, ok := raw.(float64); ok && v >= 15 && v <= 28 {
+				det.PassengerTempC = &v
+			}
+		} else if tel.DriverTempC != nil {
+			v := *tel.DriverTempC
+			det.PassengerTempC = &v
+		}
+	case "set_seat_heater":
+		seat, _ := params["seat"].(string)
+		lvl := 0
+		if v, ok := params["level"].(float64); ok {
+			lvl = int(v)
+		}
+		switch strings.ToLower(seat) {
+		case "fl", "front_left", "driver", "0":
+			det.SeatHeaterFL = lvl
+		case "fr", "front_right", "passenger", "1":
+			det.SeatHeaterFR = lvl
+		case "rl", "rear_left", "2":
+			det.SeatHeaterRL = lvl
+		case "rc", "rear_center", "4":
+			det.SeatHeaterRC = lvl
+		case "rr", "rear_right", "5":
+			det.SeatHeaterRR = lvl
+		}
+	case "set_auto_seat":
+		on, _ := params["on"].(bool)
+		seat, _ := params["seat"].(string)
+		switch strings.ToLower(seat) {
+		case "fl", "front_left", "driver":
+			det.AutoSeatFL = on
+		case "fr", "front_right", "passenger":
+			det.AutoSeatFR = on
+		default:
+			det.AutoSeatFL = on
+			det.AutoSeatFR = on
+		}
+	case "steering_heater_on":
+		det.SteeringWheelHeater = true
+	case "steering_heater_off":
+		det.SteeringWheelHeater = false
+	case "set_steering_heater":
+		if on, ok := params["on"].(bool); ok {
+			det.SteeringWheelHeater = on
+		}
+	case "set_climate_keeper":
+		if m, ok := params["mode"].(string); ok {
+			det.ClimateKeeper = strings.ToLower(m)
+			if det.ClimateKeeper != "off" {
+				tel.ClimateOn = &t
+			}
+		}
+	case "set_cabin_overheat":
+		if m, ok := params["mode"].(string); ok {
+			det.CabinOverheat = strings.ToLower(m)
+		}
+	case "set_bioweapon":
+		if on, ok := params["on"].(bool); ok {
+			det.BioweaponMode = on
+			if on {
+				tel.ClimateOn = &t
 			}
 		}
 	case "set_charge_limit":
@@ -1195,16 +1315,39 @@ func (e *Engine) applyOptimisticCommand(vehicleID, command string, params map[st
 				}
 			}
 		}
+	case "set_charging_amps":
+		for _, k := range []string{"amps", "charging_amps", "value"} {
+			if raw, ok := params[k]; ok {
+				if v, ok := raw.(float64); ok && v >= 5 && v <= 32 {
+					iv := int(v)
+					det.ChargingAmps = &iv
+					break
+				}
+			}
+		}
+	case "set_valet":
+		if on, ok := params["on"].(bool); ok {
+			det.ValetMode = on
+		}
+	case "activate_speed_limit":
+		det.SpeedLimitActive = true
+	case "deactivate_speed_limit":
+		det.SpeedLimitActive = false
+	case "set_speed_limit":
+		if v, ok := params["kmh"].(float64); ok {
+			det.SpeedLimitKmh = &v
+		}
 	default:
 		changed = false
 	}
 	if changed {
+		tel.Awake = true
 		tel.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		_ = e.db.SaveVehicleTelemetry(*tel)
 	}
 }
 
-// SyncVehicle tvinger et friskt bil-poll (og vækker bilen via HA hvis wake=true og live).
+// SyncVehicle tvinger et friskt bil-poll (og vækker bilen direkte via Tesla Fleet eller HA hvis wake=true og live).
 func (e *Engine) SyncVehicle(ctx context.Context, vehicleID string, wake bool, actor string) error {
 	vehicles, err := e.db.ListVehicles()
 	if err != nil {
@@ -1220,14 +1363,28 @@ func (e *Engine) SyncVehicle(ctx context.Context, vehicleID string, wake bool, a
 	if veh == nil {
 		return fmt.Errorf("bil ikke fundet")
 	}
-	if wake && !e.State().DryRun && e.ha != nil && e.ha.Configured() {
-		_ = e.ha.SendVehicleCommand(ctx, veh.HAConfigJSON, "wake", nil)
+	tc := e.teslaFor(*veh)
+	if wake && !e.State().DryRun {
+		if tc != nil && tc.SupportsCommands() {
+			_ = tc.WakeUp(ctx)
+		} else if e.ha != nil && e.ha.Configured() {
+			_ = e.ha.SendVehicleCommand(ctx, veh.HAConfigJSON, "wake", nil)
+		}
 	}
-	if tc := e.teslaFor(*veh); tc != nil && tc.Configured() {
-		tc.PollFast(2 * time.Minute)
+	if tc != nil && tc.Configured() {
+		tc.PollFast(3 * time.Minute)
 	}
 	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("Sync anmodet for %s af %s (wake=%v)", veh.Name, actor, wake), "bruger", "ok")
 	e.TriggerTick()
+	if wake {
+		go func() {
+			time.Sleep(5 * time.Second)
+			if tc != nil && tc.Configured() {
+				tc.PollFast(3 * time.Minute)
+			}
+			e.TriggerTick()
+		}()
+	}
 	return nil
 }
 
