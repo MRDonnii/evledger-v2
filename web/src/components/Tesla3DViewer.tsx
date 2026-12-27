@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
@@ -59,14 +60,19 @@ interface Props {
   cameraTrigger: number;
 }
 
-// Koordinater fra Tesla-app / tesla-model-extractor: snude mod -Z, venstre/førerside er -X, gulv Y = 0
+// Vinkel kalibreret 1:1 efter den originale Tesla-app: hævet 3/4 forfra-venstre viser hele snuden til venstre OG hele ladestanderen til højre
 const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
-  front_left: { pos: [-3.32, 1.38, -3.62], target: [0, 0.56, -0.04] },
-  rear_left: { pos: [-3.65, 1.56, 4.02], target: [0, 0.62, 0.12] },
-  front_right: { pos: [3.32, 1.38, -3.62], target: [0, 0.56, -0.04] },
-  rear_right: { pos: [3.65, 1.56, 4.02], target: [0, 0.62, 0.12] },
-  top: { pos: [0.04, 5.45, 0.35], target: [0, 0.42, 0] },
+  front_left: { pos: [-4.16, 2.26, -3.92], target: [-0.30, 0.48, 0.22] },
+  rear_left: { pos: [-3.95, 1.86, 4.25], target: [-0.20, 0.58, 0.18] },
+  front_right: { pos: [3.85, 1.82, -3.95], target: [0, 0.52, -0.04] },
+  rear_right: { pos: [3.95, 1.86, 4.25], target: [0, 0.58, 0.12] },
+  top: { pos: [0.04, 5.75, 0.35], target: [-0.15, 0.42, 0.1] },
 };
+
+function fovForAspect(aspect: number): number {
+  if (aspect >= 1.65) return 35;
+  return Math.min(48, 35 * Math.pow(1.65 / Math.max(aspect, 1.0), 0.78));
+}
 
 function isObjectVisible(obj: THREE.Object3D): boolean {
   let cur: THREE.Object3D | null = obj;
@@ -144,10 +150,10 @@ function makeContactShadowTexture(): THREE.CanvasTexture {
   canvas.width = 512;
   canvas.height = 512;
   const ctx = canvas.getContext("2d")!;
-  const grad = ctx.createRadialGradient(256, 256, 30, 256, 256, 246);
-  grad.addColorStop(0, "rgba(0,0,0,0.86)");
-  grad.addColorStop(0.55, "rgba(0,0,0,0.48)");
-  grad.addColorStop(0.86, "rgba(0,0,0,0.10)");
+  const grad = ctx.createRadialGradient(256, 256, 28, 256, 256, 246);
+  grad.addColorStop(0, "rgba(0,0,0,0.92)");
+  grad.addColorStop(0.55, "rgba(0,0,0,0.54)");
+  grad.addColorStop(0.86, "rgba(0,0,0,0.12)");
   grad.addColorStop(1, "rgba(0,0,0,0)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 512);
@@ -159,13 +165,144 @@ function makeStudioFloorTexture(): THREE.CanvasTexture {
   canvas.width = 512;
   canvas.height = 512;
   const ctx = canvas.getContext("2d")!;
-  const grad = ctx.createRadialGradient(256, 256, 16, 256, 256, 256);
-  grad.addColorStop(0, "rgba(56,189,248,0.08)");
-  grad.addColorStop(0.45, "rgba(30,41,59,0.20)");
-  grad.addColorStop(1, "rgba(13,19,31,0)");
+  const grad = ctx.createRadialGradient(256, 256, 12, 256, 256, 256);
+  grad.addColorStop(0, "rgba(255,255,255,0.09)");
+  grad.addColorStop(0.38, "rgba(148,163,184,0.06)");
+  grad.addColorStop(0.74, "rgba(30,33,40,0.04)");
+  grad.addColorStop(1, "rgba(17,18,21,0)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 512);
   return new THREE.CanvasTexture(canvas);
+}
+
+/**
+ * Bygger Teslas 3D-ladestander på sølv/hvid stolpe + sort ladeboks + grønt 3D-ladekabel ind i bilens ladeport
+ * + dæmpet gulvrefleksion (nøjagtig som i den originale Tesla-app når bilen står sat til lader).
+ */
+function buildTeslaChargerRig(portWorld: THREE.Vector3) {
+  const group = new THREE.Group();
+
+  const postX = portWorld.x - 0.78;
+  const postZ = portWorld.z + 0.36;
+
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0x1e2127, metalness: 0.55, roughness: 0.42 });
+  const postMat = new THREE.MeshStandardMaterial({ color: 0xe4e9f0, metalness: 0.22, roughness: 0.24 });
+  const boxBodyMat = new THREE.MeshPhysicalMaterial({
+    color: 0x16191e,
+    metalness: 0.35,
+    roughness: 0.16,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+  });
+  const faceplateMat = new THREE.MeshPhysicalMaterial({
+    color: 0x20242c,
+    metalness: 0.25,
+    roughness: 0.1,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+  });
+  const ledMat = new THREE.MeshBasicMaterial({ color: 0x30d158 });
+  const cableMat = new THREE.MeshStandardMaterial({
+    color: 0x2bd45a,
+    emissive: 0x1db947,
+    emissiveIntensity: 0.72,
+    roughness: 0.24,
+    metalness: 0.08,
+  });
+  const plugMat = new THREE.MeshStandardMaterial({ color: 0x14171c, roughness: 0.32, metalness: 0.35 });
+
+  // Stander-enhed roteret let ind mod indkørslen/kameraet (-Z / +X) nøjagtig som i Tesla-appen
+  const standGroup = new THREE.Group();
+  standGroup.position.set(postX, 0, postZ);
+  standGroup.rotation.y = -0.26;
+  group.add(standGroup);
+
+  // Fodplade på gulvet
+  const basePlate = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.026, 0.22, 3, 0.008), baseMat);
+  basePlate.position.set(0, 0.013, 0);
+  standGroup.add(basePlate);
+
+  // Slank hvid/sølv stolpe
+  const postH = 1.46;
+  const post = new THREE.Mesh(new RoundedBoxGeometry(0.105, postH, 0.082, 3, 0.012), postMat);
+  post.position.set(0, postH / 2, 0);
+  standGroup.add(post);
+
+  // Sort Tesla Wall Connector på forsiden (-Z) af stolpen, så både kamera og bil ser frontpladen og den grønne LED
+  const boxY = 1.24;
+  const chargerBox = new THREE.Mesh(new RoundedBoxGeometry(0.21, 0.35, 0.095, 4, 0.032), boxBodyMat);
+  chargerBox.position.set(0, boxY, -0.068);
+  standGroup.add(chargerBox);
+
+  const faceplate = new THREE.Mesh(new RoundedBoxGeometry(0.185, 0.32, 0.02, 4, 0.026), faceplateMat);
+  faceplate.position.set(0, boxY, -0.11);
+  standGroup.add(faceplate);
+
+  // Lysende grøn Tesla status-LED stribe på fronten af Wall Connectoren
+  const ledStrip = new THREE.Mesh(new RoundedBoxGeometry(0.016, 0.16, 0.014, 2, 0.005), ledMat);
+  ledStrip.position.set(0, boxY + 0.03, -0.121);
+  standGroup.add(ledStrip);
+
+  // Diskret mørkt kabel-hylster på siden af stolpen (som på Tesla-standeren)
+  const sideHolster = new THREE.Mesh(new RoundedBoxGeometry(0.048, 0.12, 0.065, 3, 0.012), plugMat);
+  sideHolster.position.set(-0.068, 0.9, -0.01);
+  standGroup.add(sideHolster);
+
+  // Ladepistol sat direkte ind i bilens åbne ladeport
+  const handle = new THREE.Mesh(new RoundedBoxGeometry(0.14, 0.05, 0.05, 3, 0.014), plugMat);
+  handle.position.set(portWorld.x - 0.055, portWorld.y - 0.004, portWorld.z + 0.01);
+  handle.rotation.z = -0.16;
+  group.add(handle);
+
+  // Udgangspunkt under Wall Connectoren i verdenskoordinater
+  const cableStart = new THREE.Vector3(0, boxY - 0.175, -0.068)
+    .applyAxisAngle(new THREE.Vector3(0, 1, 0), standGroup.rotation.y)
+    .add(new THREE.Vector3(postX, 0, postZ));
+
+  // Buet grønt 3D-ladekabel i naturlig U-bue fra undersiden af Wall Connectoren op i bilens ladeport
+  const cableCurve = new THREE.CatmullRomCurve3([
+    cableStart,
+    new THREE.Vector3(cableStart.x + 0.06, 0.64, cableStart.z - 0.04),
+    new THREE.Vector3((cableStart.x + portWorld.x) * 0.52, 0.45, (cableStart.z + portWorld.z) * 0.5 - 0.05),
+    new THREE.Vector3(portWorld.x - 0.23, portWorld.y - 0.13, portWorld.z + 0.02),
+    new THREE.Vector3(portWorld.x - 0.1, portWorld.y - 0.012, portWorld.z + 0.01),
+  ]);
+  const cableMesh = new THREE.Mesh(new THREE.TubeGeometry(cableCurve, 48, 0.0145, 12, false), cableMat);
+  group.add(cableMesh);
+
+  // Blank showroom-gulvrefleksion under stolpen, boksen og det grønne kabel (1:1 som i Tesla-appen)
+  const reflPostMat = new THREE.MeshBasicMaterial({
+    color: 0xd8dee6,
+    transparent: true,
+    opacity: 0.16,
+    depthWrite: false,
+  });
+  const reflPost = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.98, 0.078), reflPostMat);
+  reflPost.position.set(0, -0.49, 0);
+  standGroup.add(reflPost);
+
+  const reflCableMat = new THREE.MeshBasicMaterial({
+    color: 0x2bd45a,
+    transparent: true,
+    opacity: 0.16,
+    depthWrite: false,
+  });
+  const reflCurve = new THREE.CatmullRomCurve3(
+    cableCurve.getPoints(18).map((p) => new THREE.Vector3(p.x, -p.y * 0.55, p.z)),
+  );
+  const reflCable = new THREE.Mesh(new THREE.TubeGeometry(reflCurve, 32, 0.014, 8, false), reflCableMat);
+  group.add(reflCable);
+
+  // Kontakt-skygge under stolpen
+  const postShadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.32, 32),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.58, depthWrite: false }),
+  );
+  postShadow.rotation.x = -Math.PI / 2;
+  postShadow.position.set(postX, 0.002, postZ);
+  group.add(postShadow);
+
+  return { group, ledMat, cableMat };
 }
 
 interface ClipBinding {
@@ -241,7 +378,7 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
     scene.environment = defaultEnvRT.texture;
     let studioEnvRT: THREE.WebGLRenderTarget | null = null;
 
-    const camera = new THREE.PerspectiveCamera(35, w / h, 0.08, 60);
+    const camera = new THREE.PerspectiveCamera(fovForAspect(w / h), w / h, 0.08, 60);
     camera.position.set(...CAMERA_PRESETS.front_left.pos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -250,15 +387,15 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
     controls.dampingFactor = 0.07;
     controls.enablePan = false;
     controls.minDistance = 2.6;
-    controls.maxDistance = 8.5;
+    controls.maxDistance = 8.8;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
     controls.minPolarAngle = 0.14;
     controls.addEventListener("start", () => {
       camGoalRef.current.active = false;
     });
 
-    // Studio-belysning afstemt til original Tesla koksgrå (Stealth Grey / Midnight Silver Metallic)
-    const hemi = new THREE.HemisphereLight(0xf1f5ff, 0x1e293b, 0.85);
+    // Studio-belysning afstemt til original Tesla koksgrå (Stealth Grey)
+    const hemi = new THREE.HemisphereLight(0xf1f5ff, 0x181c24, 0.85);
     scene.add(hemi);
     const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
     keyLight.position.set(-4.5, 7.5, -4.5);
@@ -270,22 +407,22 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
     wheelLight.position.set(-5.0, 1.1, 0.4);
     scene.add(wheelLight);
 
-    // Blød studio-gulvskygge under hjulene
+    // Showroom spotlight-gulv og kontakt-skygge
     const floorTex = makeStudioFloorTexture();
     const floorMat = new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, depthWrite: false });
-    const floorDisk = new THREE.Mesh(new THREE.CircleGeometry(4.4, 64), floorMat);
+    const floorDisk = new THREE.Mesh(new THREE.CircleGeometry(4.8, 64), floorMat);
     floorDisk.rotation.x = -Math.PI / 2;
     floorDisk.position.y = 0.001;
     scene.add(floorDisk);
 
     const shadowTex = makeContactShadowTexture();
-    const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.9 });
+    const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.92 });
     const shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(2.65, 5.2), shadowMat);
     shadowPlane.rotation.x = -Math.PI / 2;
     shadowPlane.position.set(0, 0.003, 0);
     scene.add(shadowPlane);
 
-    // Klima-luftstrømme i kabinen når varme/køling kører
+    // Klima-luftstrømme i kabinen
     const climateGroup = new THREE.Group();
     const climateStreams: { mesh: THREE.Mesh; phase: number; speed: number }[] = [];
     for (let i = 0; i < 6; i++) {
@@ -310,20 +447,13 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
     climateGroup.visible = false;
     scene.add(climateGroup);
 
-    // Diskret ladeport-LED og blød grøn refleksion på bagskærmen ved aktiv opladning
-    const chargeGlowMat = new THREE.MeshBasicMaterial({
-      color: 0x22c55e,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const chargeGlow = new THREE.Mesh(new THREE.SphereGeometry(0.024, 14, 14), chargeGlowMat);
-    chargeGlow.position.set(-0.91, 0.83, 1.88);
-    chargeGlow.visible = false;
-    scene.add(chargeGlow);
-    const chargeLight = new THREE.PointLight(0x22c55e, 0, 1.35);
-    chargeLight.position.set(-1.05, 0.85, 1.88);
+    // 3D Ladestander + grønt ladekabel (opbygges med præcis ladeport-position, fallback [-0.765, 0.901, 1.955])
+    let chargerRig = buildTeslaChargerRig(new THREE.Vector3(-0.765, 0.901, 1.955));
+    chargerRig.group.visible = false;
+    scene.add(chargerRig.group);
+
+    const chargeLight = new THREE.PointLight(0x22c55e, 0, 1.5);
+    chargeLight.position.set(-0.98, 0.88, 1.95);
     scene.add(chargeLight);
 
     // 360° Sentry-radar på gulvet
@@ -380,6 +510,35 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
     loader.setDRACOLoader(draco);
     loader.setMeshoptDecoder(MeshoptDecoder);
 
+    const channelTarget = (ch: ClosureChannel, s: Tesla3DState): number => {
+      switch (ch) {
+        case "frunk":
+          return s.frunkOpen ? 1 : 0;
+        case "trunk":
+          return s.trunkOpen ? 1 : 0;
+        case "charge_port":
+          return s.chargePortOpen || s.isPlugged || s.isCharging ? 1 : 0;
+        case "door_fl":
+          return s.doorFL ? 1 : 0;
+        case "door_fr":
+          return s.doorFR ? 1 : 0;
+        case "door_rl":
+          return s.doorRL ? 1 : 0;
+        case "door_rr":
+          return s.doorRR ? 1 : 0;
+        case "window_fl":
+          return s.winFL ? 1 : 0;
+        case "window_fr":
+          return s.winFR ? 1 : 0;
+        case "window_rl":
+          return s.winRL ? 1 : 0;
+        case "window_rr":
+          return s.winRR ? 1 : 0;
+        case "mirrors":
+          return s.locked ? 1 : 0;
+      }
+    };
+
     const loadAll = async () => {
       let sidecar: UnrealSidecar | null = null;
       if (modelInfo.has_meta && modelInfo.meta_url) {
@@ -422,14 +581,13 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
                   m.transparent = true;
                 }
 
-                // Kalibrér Tesla-appens CarPaint tilbage fra Unreal 8x-lysstyrke til original dyb koksgrå (Stealth Grey)
+                // Original Tesla koksgrå (Stealth Grey)
                 const std = m as THREE.MeshStandardMaterial;
                 const isCarPaint =
                   m.userData?.godot?.kind === "car_paint" ||
                   m.userData?.paint_brightness != null ||
                   /^paintskybox$/i.test(m.name || "");
                 if (isCarPaint && std.isMeshStandardMaterial) {
-                  // Original Tesla koksgrå / Stealth Grey (dyb gunmetal charcoal i linear PBR-rum)
                   std.color.setRGB(0.036, 0.041, 0.049);
                   std.metalness = 0.84;
                   std.roughness = 0.16;
@@ -441,7 +599,6 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
                   }
                   std.needsUpdate = true;
                 } else if (/pinwheel|aero.*wheel/i.test(m.name || "") && std.isMeshStandardMaterial) {
-                  // Satin-grafit 18" Aero-fælge så bladene træder tydeligt frem
                   std.color.setRGB(0.06, 0.066, 0.076);
                   std.metalness = 0.72;
                   std.roughness = 0.34;
@@ -464,6 +621,20 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
             root.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
           }
           scene.add(root);
+          root.updateMatrixWorld(true);
+
+          // Forankr 3D-ladestanderen præcis i bilens rigtige ChargePort / ChargePortMarker
+          const portNode = nodeMap.get("ChargePortMarker") || nodeMap.get("ChargePort");
+          if (portNode) {
+            const wp = new THREE.Vector3();
+            portNode.getWorldPosition(wp);
+            if (wp.lengthSq() > 0.2) {
+              scene.remove(chargerRig.group);
+              chargerRig = buildTeslaChargerRig(wp);
+              scene.add(chargerRig.group);
+              chargeLight.position.set(wp.x - 0.18, wp.y, wp.z);
+            }
+          }
 
           defrostNodes = ["Defrost_Front", "Defrost_Rear"]
             .map((n) => nodeMap.get(n))
@@ -544,35 +715,6 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
       );
     };
 
-    const channelTarget = (ch: ClosureChannel, s: Tesla3DState): number => {
-      switch (ch) {
-        case "frunk":
-          return s.frunkOpen ? 1 : 0;
-        case "trunk":
-          return s.trunkOpen ? 1 : 0;
-        case "charge_port":
-          return s.chargePortOpen || s.isPlugged || s.isCharging ? 1 : 0;
-        case "door_fl":
-          return s.doorFL ? 1 : 0;
-        case "door_fr":
-          return s.doorFR ? 1 : 0;
-        case "door_rl":
-          return s.doorRL ? 1 : 0;
-        case "door_rr":
-          return s.doorRR ? 1 : 0;
-        case "window_fl":
-          return s.winFL ? 1 : 0;
-        case "window_fr":
-          return s.winFR ? 1 : 0;
-        case "window_rl":
-          return s.winRL ? 1 : 0;
-        case "window_rr":
-          return s.winRR ? 1 : 0;
-        case "mirrors":
-          return s.locked ? 1 : 0;
-      }
-    };
-
     void loadAll();
 
     let rafId = 0;
@@ -650,13 +792,15 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
         }
       }
 
-      chargeGlow.visible = s.isCharging || s.isPlugged;
-      if (chargeGlow.visible) {
-        const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.5);
-        chargeGlowMat.color.setHex(s.isCharging ? 0x22c55e : 0x38bdf8);
-        chargeGlowMat.opacity = s.isCharging ? 0.45 + 0.5 * pulse : 0.45;
-        chargeLight.color.setHex(s.isCharging ? 0x22c55e : 0x38bdf8);
-        chargeLight.intensity = s.isCharging ? 0.55 + 1.0 * pulse : 0.4;
+      // Vis 3D-ladestander på stolpe + grønt ladekabel i ladeporten så snart bilen er tilsluttet lader!
+      const showCable = s.isPlugged || s.isCharging;
+      chargerRig.group.visible = showCable;
+      if (showCable) {
+        const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.2);
+        chargerRig.cableMat.emissiveIntensity = s.isCharging ? 0.55 + 0.55 * pulse : 0.48;
+        chargerRig.ledMat.color.setHex(0x22c55e);
+        chargeLight.color.setHex(0x22c55e);
+        chargeLight.intensity = s.isCharging ? 0.45 + 0.7 * pulse : 0.35;
       } else {
         chargeLight.intensity = 0;
       }
@@ -684,6 +828,7 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
       const nw = Math.max(container.clientWidth, 300);
       const nh = Math.max(container.clientHeight, 240);
       camera.aspect = nw / nh;
+      camera.fov = fovForAspect(nw / nh);
       camera.updateProjectionMatrix();
       renderer.setSize(nw, nh);
     });
@@ -705,23 +850,23 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
   }, [modelInfo.exists, modelInfo.model_url, modelInfo.meta_url, modelInfo.studio_url]);
 
   return (
-    <div className="relative w-full h-[305px] sm:h-[365px] select-none">
+    <div className="relative w-full h-[300px] sm:h-[360px] select-none">
       <div ref={hostRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
       {loadingScene && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#0d131f]/70 backdrop-blur-sm text-xs text-slate-300 gap-2 z-20">
-          <Loader2 className="w-4 h-4 animate-spin text-sky-400" /> Indlæser 3D…
+        <div className="absolute inset-0 flex items-center justify-center bg-[#14161a]/70 backdrop-blur-sm text-xs text-zinc-400 gap-2 z-20">
+          <Loader2 className="w-4 h-4 animate-spin text-zinc-300" /> Indlæser 3D…
         </div>
       )}
 
       {loadError && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#0d131f]/90 p-4 text-center text-xs text-red-300 z-20">
+        <div className="absolute inset-0 flex items-center justify-center bg-[#14161a]/90 p-4 text-center text-xs text-red-300 z-20">
           {loadError}
         </div>
       )}
 
-      <div className="absolute bottom-2.5 left-3 z-10 pointer-events-none">
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-black/45 text-slate-400 border border-white/8 backdrop-blur-sm">
+      <div className="absolute bottom-2 left-4 z-10 pointer-events-none">
+        <span className="inline-flex items-center gap-1 text-[10px] font-medium text-zinc-500">
           <RotateCcw className="w-2.5 h-2.5" /> 360°
         </span>
       </div>

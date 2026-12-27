@@ -10,7 +10,6 @@ import {
   Lock,
   LockOpen,
   MoreHorizontal,
-  PlugZap,
   Snowflake,
   Tent,
   Thermometer,
@@ -66,6 +65,28 @@ function deriveVariantUrl(baseUrl: string | undefined, suffix: string): string |
   return `${clean.slice(0, idx)}_${suffix}${clean.slice(idx)}`;
 }
 
+/** Originalt Tesla Frunk-ikon (bil-snude med åben motorhjelm) */
+function TeslaFrunkIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="M14 14.5H5.5a2 2 0 0 1-2-2v-1.2c0-.9.6-1.7 1.5-1.9L11 8l4.5-3.2" />
+      <path d="M14 14.5h6.5v-4.2L15.5 9H11" />
+      <circle cx="8.5" cy="15.5" r="2.2" />
+    </svg>
+  );
+}
+
+/** Originalt Tesla Bagklap-ikon (bil-bagende med åben bagklap) */
+function TeslaTrunkIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="M10 14.5h8.5a2 2 0 0 0 2-2v-1.2c0-.9-.6-1.7-1.5-1.9L13 8 8.5 4.8" />
+      <path d="M10 14.5H3.5v-4.2L8.5 9H13" />
+      <circle cx="15.5" cy="15.5" r="2.2" />
+    </svg>
+  );
+}
+
 export function TeslaHeroStage({
   vehicle,
   telemetry,
@@ -97,7 +118,6 @@ export function TeslaHeroStage({
   const [isHonking, setIsHonking] = useState(false);
   const lastAutoFocusRef = useRef<CameraPreset>("front_left");
 
-  // Hent bilens officielle 3D-model (hvis uploadet til bilen)
   useEffect(() => {
     let active = true;
     setModelInfo(null);
@@ -143,7 +163,9 @@ export function TeslaHeroStage({
   const winFR = !!details.window_fr;
   const winRL = !!details.window_rl;
   const winRR = !!details.window_rr;
-  const chargePortOpen = !!details.charge_port_open || isPlugged || isCharging;
+  const latchEngaged = (details.charge_port_latch || "").toLowerCase() === "engaged";
+  const effPlugged = isPlugged || isCharging || latchEngaged;
+  const chargePortOpen = !!details.charge_port_open || effPlugged;
   const keeper = details.climate_keeper || "off";
 
   const anyDoorOpen = doorFL || doorFR || doorRL || doorRR;
@@ -159,21 +181,20 @@ export function TeslaHeroStage({
     setCameraTrigger((n) => n + 1);
   };
 
-  // Automatisk live-kamerafokus: drejer roligt mod den side af bilen hvor noget åbner/lader i virkeligheden
+  // Automatisk live-kamerafokus: front_left viser allerede både bilen OG 3D-ladestanderen bagtil som i Tesla-appen!
+  // Drej kun kameraet hvis bagklappen eller en dør på højre side åbnes.
   useEffect(() => {
     if (!modelInfo?.exists) return;
     let desired: CameraPreset = "front_left";
     if (trunkOpen) desired = "rear_left";
     else if (doorRR) desired = "rear_right";
     else if (doorFR) desired = "front_right";
-    else if (doorFL || doorRL || frunkOpen) desired = "front_left";
-    else if (isCharging) desired = "rear_left";
 
     if (desired !== lastAutoFocusRef.current) {
       lastAutoFocusRef.current = desired;
       flyCamera(desired);
     }
-  }, [modelInfo?.exists, trunkOpen, doorFL, doorFR, doorRL, doorRR, frunkOpen, isCharging]);
+  }, [modelInfo?.exists, trunkOpen, doorFR, doorRR]);
 
   const openBadges: string[] = [];
   if (doorFL) openBadges.push("Førerdør");
@@ -184,7 +205,6 @@ export function TeslaHeroStage({
   if (trunkOpen) openBadges.push("Bagagerum");
   if (anyWindowOpen) openBadges.push("Vinduer");
 
-  // Fallback til fotorealistisk studie-billede for biler uden 3D-model
   const poseUrls: Record<StudioPose, string | null> = useMemo(
     () => ({
       parked: vehicle.image_url || null,
@@ -203,9 +223,9 @@ export function TeslaHeroStage({
     if (trunkOpen) return "trunk";
     if (frunkOpen) return "frunk";
     if (anyDoorOpen) return "doors";
-    if (isPlugged || isCharging) return "charging";
+    if (effPlugged) return "charging";
     return "parked";
-  }, [anyDoorOpen, frunkOpen, trunkOpen, isPlugged, isCharging]);
+  }, [anyDoorOpen, frunkOpen, trunkOpen, effPlugged]);
 
   const activePose: StudioPose = useMemo(() => {
     const u = poseUrls[desiredPose];
@@ -219,29 +239,26 @@ export function TeslaHeroStage({
     : climateOn
       ? climateColor
       : isCharging
-        ? "var(--charge)"
+        ? "#22c55e"
         : sentryOn
-          ? "var(--danger)"
+          ? "#ef4444"
           : anyOpening
-            ? "var(--warn)"
+            ? "#f59e0b"
             : accentColor;
 
   const has3D = Boolean(modelInfo?.exists && modelInfo.model_url);
 
   return (
-    <div
-      className="my-3.5 rounded-2xl border border-[var(--line)] overflow-hidden relative"
-      style={{ background: "#0d131f" }}
-    >
-      {/* Live status-chips (venstre) + enkle kameravinkler (højre, når 3D er aktiv) */}
-      <div className="absolute top-2.5 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+    <div className="relative -mx-5 mt-1">
+      {/* Live-chips & diskrete kameravinkler */}
+      <div className="px-5 flex flex-wrap items-center justify-between gap-2 relative z-20">
         <div className="flex flex-wrap items-center gap-1.5">
           {climateOn && (
             <span
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold backdrop-blur-md border"
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border"
               style={{
-                background: `color-mix(in srgb, ${climateColor} 20%, #0d131f)`,
-                borderColor: `color-mix(in srgb, ${climateColor} 50%, transparent)`,
+                background: `color-mix(in srgb, ${climateColor} 18%, #14161a)`,
+                borderColor: `color-mix(in srgb, ${climateColor} 45%, transparent)`,
                 color: climateColor,
               }}
             >
@@ -257,33 +274,33 @@ export function TeslaHeroStage({
             </span>
           )}
           {keeper && keeper !== "off" && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/20 text-sky-300 border border-sky-400/35">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-400/30">
               {keeper === "dog" ? <Dog className="w-3 h-3" /> : keeper === "camp" ? <Tent className="w-3 h-3" /> : <Thermometer className="w-3 h-3" />}
               {keeper === "dog" ? "Hund" : keeper === "camp" ? "Camping" : "Hold klima"}
             </span>
           )}
           {sentryOn && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-500/20 text-red-400 border border-red-500/40">
-              <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-              Sentry aktiv
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-500/15 text-red-400 border border-red-500/35">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
+              Sentry
             </span>
           )}
           {isCharging && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 tabular">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 tabular">
               <Zap className="w-3 h-3 animate-pulse" />
-              Lader · {liveKw.toFixed(1).replace(".", ",")} kW
+              {liveKw.toFixed(1).replace(".", ",")} kW
             </span>
           )}
           {anyOpening && (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/45 shadow-sm backdrop-blur-sm">
-              <AlertTriangle className="w-3 h-3 animate-pulse" />
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/40">
+              <AlertTriangle className="w-3 h-3" />
               <span>{openBadges.join(" · ")} åben</span>
             </span>
           )}
         </div>
 
         {has3D && (
-          <div className="pointer-events-auto inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-black/45 border border-white/10 backdrop-blur-md ml-auto">
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-white/[0.04] border border-white/[0.07] ml-auto">
             {(
               [
                 { id: "front_left", label: "Front" },
@@ -296,10 +313,8 @@ export function TeslaHeroStage({
                 key={c.id}
                 type="button"
                 onClick={() => flyCamera(c.id)}
-                className={`ev-press px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                  cameraPreset === c.id
-                    ? "bg-white/15 text-white shadow-sm"
-                    : "text-slate-400 hover:text-slate-200"
+                className={`ev-press px-2 py-0.5 rounded-md text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                  cameraPreset === c.id ? "bg-white/14 text-white" : "text-zinc-500 hover:text-zinc-300"
                 }`}
               >
                 {c.label}
@@ -309,12 +324,12 @@ export function TeslaHeroStage({
         )}
       </div>
 
-      {/* Hovedvisning: Ægte 360° 3D-Tesla (hvis uploadet) – ellers rent bilbillede */}
+      {/* Bilen frit på mørkt Tesla showroom-gulv (MED 3D-ladestander og grønt kabel når tilsluttet!) */}
       {has3D && modelInfo ? (
         <Suspense
           fallback={
-            <div className="h-[305px] sm:h-[365px] flex items-center justify-center gap-2 text-xs text-slate-400">
-              <Loader2 className="w-4 h-4 animate-spin text-sky-400" /> Indlæser 3D…
+            <div className="h-[300px] sm:h-[360px] flex items-center justify-center gap-2 text-xs text-zinc-400">
+              <Loader2 className="w-4 h-4 animate-spin" /> Indlæser 3D…
             </div>
           }
         >
@@ -337,7 +352,7 @@ export function TeslaHeroStage({
               frunkOpen,
               trunkOpen,
               chargePortOpen,
-              isPlugged,
+              isPlugged: effPlugged,
               isCharging,
               climateOn,
               defrostOn,
@@ -349,10 +364,10 @@ export function TeslaHeroStage({
           />
         </Suspense>
       ) : (
-        <div className="relative px-3 pt-10 pb-4 min-h-[240px] sm:min-h-[290px] flex items-center justify-center overflow-hidden">
+        <div className="relative px-4 py-6 min-h-[240px] sm:min-h-[290px] flex items-center justify-center overflow-hidden">
           <div
             className="absolute bottom-6 w-4/5 max-w-[460px] h-16 rounded-full blur-3xl pointer-events-none transition-colors duration-700"
-            style={{ background: auraColor, opacity: climateOn || isCharging ? 0.32 : 0.16 }}
+            style={{ background: auraColor, opacity: climateOn || isCharging ? 0.28 : 0.14 }}
           />
           {activeStudioUrl ? (
             <img
@@ -360,26 +375,27 @@ export function TeslaHeroStage({
               alt={vehicle.name}
               onError={() => setFailedUrls((p) => ({ ...p, [activeStudioUrl]: true }))}
               className="relative z-10 w-full max-w-[480px] aspect-[16/9] object-contain select-none"
-              style={{ filter: "drop-shadow(0 18px 24px rgba(0,0,0,0.55))" }}
+              style={{ filter: "drop-shadow(0 18px 24px rgba(0,0,0,0.65))" }}
             />
           ) : (
-            <Car className="relative z-10 w-24 h-24 text-slate-500 opacity-55" strokeWidth={1.2} />
+            <Car className="relative z-10 w-24 h-24 text-zinc-600 opacity-55" strokeWidth={1.2} />
           )}
         </div>
       )}
 
-      {/* Original Tesla-app knaprække på én række (Lås · Klima · Ladeport · Frunk · Bagagerum · Mere) med 2-trins 5s bekræftelse */}
+      {/* Rammeløs original Tesla-app ikonrække (Lås · Klima · Lyn/Ladeport · Frunk · Bagklap · Mere) med 2-trins 5s bekræftelse */}
       {vehicle.supports_commands && (
-        <div className="px-2 sm:px-3 py-2.5 grid grid-cols-6 gap-1 sm:gap-2 border-t border-white/8 bg-black/30">
-          <TeslaRowButton
+        <div className="px-4 sm:px-8 pt-1 pb-3 grid grid-cols-6 gap-1 items-center">
+          <TeslaMinimalIconBtn
             icon={locked ? Lock : LockOpen}
-            label={armedKey === "stage_lock" ? (locked ? "Lås op?" : "Lås?") : locked ? "Låst" : "Ulåst"}
+            label={locked ? "Låst" : "Ulåst"}
+            confirmLabel={locked ? "Lås op?" : "Lås?"}
             active={!locked}
             armed={armedKey === "stage_lock"}
             armedSeconds={armedSeconds}
             armedToken={armedToken}
             busy={sendingKey === "stage_lock"}
-            tone={!locked ? "var(--warn)" : "var(--charge)"}
+            activeColor="#f59e0b"
             onClick={() =>
               onAction({
                 tileKey: "stage_lock",
@@ -389,15 +405,16 @@ export function TeslaHeroStage({
               })
             }
           />
-          <TeslaRowButton
+          <TeslaMinimalIconBtn
             icon={defrostOn ? Flame : Fan}
-            label={armedKey === "stage_climate" ? (climateOn ? "Sluk?" : "Tænd?") : climateOn ? `${Math.round(driverTemp)}°` : "Klima"}
+            label={climateOn ? `${Math.round(driverTemp)}°` : "Klima"}
+            confirmLabel={climateOn ? "Sluk?" : "Tænd?"}
             active={climateOn}
             armed={armedKey === "stage_climate"}
             armedSeconds={armedSeconds}
             armedToken={armedToken}
             busy={sendingKey === "stage_climate"}
-            tone={defrostOn ? "#f97316" : "var(--drive)"}
+            activeColor={defrostOn ? "#f97316" : "#38bdf8"}
             onClick={() =>
               onAction({
                 tileKey: "stage_climate",
@@ -407,15 +424,16 @@ export function TeslaHeroStage({
               })
             }
           />
-          <TeslaRowButton
-            icon={PlugZap}
-            label={armedKey === "stage_port" ? (chargePortOpen ? "Luk?" : "Åbn?") : "Ladeport"}
-            active={chargePortOpen}
+          <TeslaMinimalIconBtn
+            icon={Zap}
+            label={effPlugged ? "Tilsluttet" : "Ladeport"}
+            confirmLabel={chargePortOpen ? "Luk?" : "Åbn?"}
+            active={effPlugged || chargePortOpen}
             armed={armedKey === "stage_port"}
             armedSeconds={armedSeconds}
             armedToken={armedToken}
             busy={sendingKey === "stage_port"}
-            tone="var(--charge)"
+            activeColor="#22c55e"
             onClick={() =>
               onAction({
                 tileKey: "stage_port",
@@ -425,15 +443,16 @@ export function TeslaHeroStage({
               })
             }
           />
-          <TeslaRowButton
-            icon={Car}
-            label={armedKey === "stage_frunk" ? "Åbn?" : "Frunk"}
+          <TeslaMinimalIconBtn
+            icon={TeslaFrunkIcon}
+            label="Frunk"
+            confirmLabel="Åbn?"
             active={frunkOpen}
             armed={armedKey === "stage_frunk"}
             armedSeconds={armedSeconds}
             armedToken={armedToken}
             busy={sendingKey === "stage_frunk"}
-            tone="var(--warn)"
+            activeColor="#f59e0b"
             onClick={() =>
               onAction({
                 tileKey: "stage_frunk",
@@ -443,15 +462,16 @@ export function TeslaHeroStage({
               })
             }
           />
-          <TeslaRowButton
-            icon={Car}
-            label={armedKey === "stage_trunk" ? (trunkOpen ? "Luk?" : "Åbn?") : "Bagklap"}
+          <TeslaMinimalIconBtn
+            icon={TeslaTrunkIcon}
+            label="Bagklap"
+            confirmLabel={trunkOpen ? "Luk?" : "Åbn?"}
             active={trunkOpen}
             armed={armedKey === "stage_trunk"}
             armedSeconds={armedSeconds}
             armedToken={armedToken}
             busy={sendingKey === "stage_trunk"}
-            tone="var(--warn)"
+            activeColor="#f59e0b"
             onClick={() =>
               onAction({
                 tileKey: "stage_trunk",
@@ -461,15 +481,16 @@ export function TeslaHeroStage({
               })
             }
           />
-          <TeslaRowButton
+          <TeslaMinimalIconBtn
             icon={moreOpen ? X : MoreHorizontal}
             label={moreOpen ? "Luk" : "Mere"}
+            confirmLabel="Mere"
             active={moreOpen}
             armed={false}
             armedSeconds={0}
             armedToken={0}
             busy={false}
-            tone="var(--drive)"
+            activeColor="#e2e8f0"
             onClick={onToggleMore}
           />
         </div>
@@ -478,25 +499,27 @@ export function TeslaHeroStage({
   );
 }
 
-function TeslaRowButton({
+function TeslaMinimalIconBtn({
   icon: Icon,
   label,
+  confirmLabel,
   active,
   armed,
   armedSeconds,
   armedToken,
   busy,
-  tone,
+  activeColor,
   onClick,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
+  confirmLabel: string;
   active: boolean;
   armed: boolean;
   armedSeconds: number;
   armedToken: number;
   busy: boolean;
-  tone: string;
+  activeColor: string;
   onClick: () => void;
 }) {
   return (
@@ -504,36 +527,36 @@ function TeslaRowButton({
       type="button"
       disabled={busy}
       onClick={onClick}
-      className={`ev-press relative overflow-hidden py-2 px-1 rounded-xl border flex flex-col items-center justify-center gap-1 min-h-[58px] transition-colors ${
-        armed ? "ev-armed" : ""
-      }`}
+      className="ev-press relative py-2 px-1 rounded-2xl flex flex-col items-center justify-center gap-1.5 min-h-[58px] transition-all hover:bg-white/[0.04]"
       style={{
-        background: armed
-          ? "var(--warn-soft)"
-          : active
-            ? `color-mix(in srgb, ${tone} 18%, rgba(15,23,42,0.8))`
-            : "rgba(255,255,255,0.04)",
-        borderColor: armed ? "var(--warn)" : active ? tone : "rgba(255,255,255,0.08)",
-        color: armed ? "var(--warn)" : active ? tone : "#cbd5e1",
+        color: armed ? "#f59e0b" : active ? activeColor : "#9ca3af",
+        background: armed ? "rgba(245,158,11,0.12)" : "transparent",
       }}
     >
-      {armed && armedSeconds > 0 && (
-        <span className="absolute top-1 right-1 px-1 py-0.5 rounded-full bg-[var(--warn)] text-[#090e16] text-[9px] font-extrabold tabular leading-none">
-          {armedSeconds}s
-        </span>
-      )}
-      {busy ? (
-        <Loader2 className="w-4 h-4 sm:w-[18px] sm:h-[18px] animate-spin" />
-      ) : armed ? (
-        <Check className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-      ) : (
-        <Icon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-      )}
-      <span className="text-[10px] sm:text-[11px] font-semibold leading-tight truncate max-w-full">{label}</span>
+      <div className="relative flex items-center justify-center w-9 h-9">
+        {armed && (
+          <span className="absolute inset-0 rounded-full border border-amber-400/75 animate-pulse pointer-events-none" />
+        )}
+        {busy ? (
+          <Loader2 className="w-[22px] h-[22px] animate-spin" />
+        ) : armed ? (
+          <Check className="w-[21px] h-[21px]" />
+        ) : (
+          <Icon className="w-[22px] h-[22px]" />
+        )}
+        {armed && armedSeconds > 0 && (
+          <span className="absolute -top-1.5 -right-2.5 px-1.5 py-0.5 rounded-full bg-amber-400 text-[#090e16] text-[9px] font-extrabold tabular leading-none shadow">
+            {armedSeconds}s
+          </span>
+        )}
+      </div>
+      <span className="text-[10px] font-medium leading-none truncate max-w-full tracking-tight">
+        {armed ? confirmLabel : label}
+      </span>
       {armed && (
         <span
           key={armedToken}
-          className="ev-countdown-bar absolute left-0 right-0 bottom-0 h-[2.5px] bg-[var(--warn)] pointer-events-none"
+          className="ev-countdown-bar absolute left-2 right-2 bottom-0.5 h-[2px] rounded-full bg-amber-400 pointer-events-none"
         />
       )}
     </button>

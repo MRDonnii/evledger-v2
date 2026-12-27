@@ -186,6 +186,24 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			}
 		}
 
+		isPlugged := v.Plugged || v.Charging
+		if vv.Telemetry != nil && vv.Telemetry.Details != nil {
+			if strings.EqualFold(vv.Telemetry.Details.ChargePortLatch, "Engaged") {
+				isPlugged = true
+			}
+		}
+		resolvedImg := v.ImageURL
+		if isPlugged && strings.HasPrefix(v.ImageURL, "/api/uploads/") {
+			ext := filepath.Ext(v.ImageURL)
+			base := strings.TrimSuffix(filepath.Base(v.ImageURL), ext)
+			if !strings.HasSuffix(base, "_charging") {
+				cand := base + "_charging" + ext
+				if _, err := os.Stat(filepath.Join(s.uploadsDir, cand)); err == nil {
+					resolvedImg = "/api/uploads/" + cand
+				}
+			}
+		}
+
 		vehMap[v.ID] = map[string]any{
 			"id":                   v.ID,
 			"name":                 v.Name,
@@ -203,10 +221,10 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"price_cap":            v.PriceCap,
 			"soc":                  v.Soc,
 			"range_km":             v.RangeKm,
-			"plugged":              v.Plugged,
+			"plugged":              isPlugged,
 			"charging":             v.Charging,
 			"last_api_sync":        v.LastAPISync,
-			"resolved_image_url":   v.ImageURL,
+			"resolved_image_url":   resolvedImg,
 			"default_image_url":    v.ImageURL,
 			"supports_commands":    v.SupportsCommands,
 			"telemetry":            vv.Telemetry,

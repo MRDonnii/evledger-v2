@@ -16,7 +16,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.14"
+const AppVersion = "2.0.0-beta.15"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,

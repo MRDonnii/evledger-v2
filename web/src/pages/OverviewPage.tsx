@@ -5,6 +5,8 @@ import {
   Car,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Flame,
   Loader2,
@@ -18,7 +20,6 @@ import {
   Zap,
 } from "lucide-react";
 import { api, type ChargeMode, type DashboardState, type VehicleDetails, type VehicleView } from "../api/client";
-import { BatteryRing } from "../components/BatteryRing";
 import { ActiveGuestBanner, GuestChargeModal } from "../components/GuestChargeModal";
 import { ModalSheet } from "../components/ModalSheet";
 import { PricePlanChart } from "../components/PricePlanChart";
@@ -72,6 +73,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const [stoppingGuest, setStoppingGuest] = useState(false);
   const [moreControlsOpen, setMoreControlsOpen] = useState(false);
   const [showUnpluggedModes, setShowUnpluggedModes] = useState(false);
+  const [showBatteryKm, setShowBatteryKm] = useState(false);
+  const [vehicleMenuOpen, setVehicleMenuOpen] = useState(false);
 
   const view: VehicleView | undefined =
     state.vehicles.find((v) => v.vehicle.id === selectedVehicleId) ?? state.vehicles[0];
@@ -126,9 +129,12 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const chargerView = state.chargers.find((c) => c.charger.active_vehicle_id === v.id) ?? state.chargers[0];
   const activeGuest = state.guest?.active ? state.guest : null;
   const guestOnCharger = Boolean(activeGuest && chargerView && activeGuest.charger_id === chargerView.charger.id);
+  const latchEngaged = (tel?.details?.charge_port_latch || "").toLowerCase() === "engaged";
   const isPlugged =
     v.plugged ||
     v.charging ||
+    Boolean(tel?.details?.charge_port_open) ||
+    latchEngaged ||
     (!guestOnCharger && chargerView && !["disconnected", "unknown", "offline"].includes(chargerView.telemetry.state));
   const tone = TONE_MAP[view.activity.tone] ?? TONE_MAP.muted;
 
@@ -288,77 +294,33 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const liveKw = guestOnCharger
     ? (tel?.charger_power_kw ?? 0)
     : Math.max(tel?.charger_power_kw ?? 0, (chargerView?.telemetry.power_w ?? 0) / 1000);
+  const isActivelyCharging = Boolean(v.charging || liveKw > 0.4);
+  const socPct = Math.max(0, Math.min(100, Math.round(v.soc ?? 0)));
+
+  // Rolig Tesla-app undertitel (fx "I dvale · Tilsluttet", "Lader · 11,0 kW", "Venter til kl. 01:00")
+  const teslaSubtitleParts: string[] = [];
+  if (isActivelyCharging) {
+    teslaSubtitleParts.push(`Lader · ${fmtKw(liveKw)}`);
+  } else if (isPlugged) {
+    if (socPct >= Math.max(1, effChargeLimit - 1)) {
+      teslaSubtitleParts.push("Tilsluttet · Færdigladet");
+    } else if (blocks.length > 0) {
+      teslaSubtitleParts.push(`Tilsluttet · Starter kl. ${fmtTime(blocks[0].start)}`);
+    } else {
+      teslaSubtitleParts.push("Tilsluttet lader");
+    }
+  } else {
+    teslaSubtitleParts.push(view.activity.label);
+  }
+  if (tel?.awake === false && !isActivelyCharging) {
+    teslaSubtitleParts.push("I dvale");
+  } else if (tel?.inside_temp_c != null) {
+    teslaSubtitleParts.push(`Kabine ${Math.round(tel.inside_temp_c)}°`);
+  }
+  const teslaStatusLine = teslaSubtitleParts.join(" · ");
 
   return (
     <div className="space-y-4">
-      {/* Bilskifter + hurtig Gæst-knap */}
-      {(state.vehicles.length > 1 || state.chargers.length > 0) && (
-        <div className="flex items-center justify-between gap-2 overflow-x-auto pb-1">
-          <div className="flex items-center gap-2 min-w-0">
-            {state.vehicles.map((item) => {
-              const active = item.vehicle.id === v.id;
-              return (
-                <button
-                  key={item.vehicle.id}
-                  type="button"
-                  onClick={() => onSelectVehicle(item.vehicle.id)}
-                  className={`ev-press px-3.5 py-2 rounded-full text-sm font-semibold whitespace-nowrap border min-h-[40px] flex items-center gap-2 ${
-                    active
-                      ? "bg-[var(--charge)] text-white border-transparent shadow-sm"
-                      : "bg-[var(--surface)] text-[var(--ink)] border-[var(--line)] hover:bg-[var(--surface-2)]"
-                  }`}
-                >
-                  <Car className="w-4 h-4" />
-                  <span>{item.vehicle.name}</span>
-                  {item.vehicle.soc != null && (
-                    <span className={`text-xs tabular ${active ? "text-white/90" : "text-[var(--ink-muted)]"}`}>
-                      {Math.round(item.vehicle.soc)}%
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {state.chargers.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                if (activeGuest) {
-                  onToast("Gæsteladning er aktiv — brug Stop-knappen herunder for at afslutte.");
-                } else {
-                  setGuestOpen(true);
-                }
-              }}
-              className={`ev-press px-3.5 py-2 rounded-full text-sm font-semibold whitespace-nowrap border min-h-[40px] flex items-center gap-2 shrink-0 transition-colors ${
-                activeGuest
-                  ? "bg-[var(--charge-soft)] text-[var(--charge)] border-[var(--charge)]/50"
-                  : "bg-[var(--surface)] text-[var(--ink)] border-[var(--line)] hover:border-[var(--charge)]/60 hover:text-[var(--charge)]"
-              }`}
-            >
-              <Users className="w-4 h-4" />
-              <span>
-                {activeGuest
-                  ? activeGuest.guest_name && activeGuest.guest_name.toLowerCase() !== "gæst"
-                    ? `Gæst · ${activeGuest.guest_name}`
-                    : "Gæst"
-                  : "Gæst"}
-              </span>
-              {activeGuest ? (
-                <span className="inline-flex items-center gap-1 text-xs tabular">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--charge)] animate-pulse" />
-                  {activeGuest.power_kw > 0.1 ? fmtKw(activeGuest.power_kw) : "Aktiv"}
-                </span>
-              ) : (
-                <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--charge-soft)] text-[var(--charge)]">
-                  Start
-                </span>
-              )}
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Aktiv gæsteladning-banner (vises øverst så man straks ser kW, kWh, pris og Stop) */}
       {activeGuest && (
         <ActiveGuestBanner
@@ -371,44 +333,148 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
         />
       )}
 
-      {/* Bil-Hero Cockpit */}
-      <section className="ev-panel p-5 relative overflow-x-clip">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-bold tracking-tight truncate">{v.name}</h1>
-              <span
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold"
-                style={{ color: tone.fg, background: tone.bg }}
+      {/* Originalt mørkt Tesla-app Showroom Hero Cockpit */}
+      <section
+        className="rounded-3xl p-5 relative overflow-x-clip border border-white/[0.08] text-white shadow-2xl"
+        style={{
+          background:
+            "radial-gradient(110% 62% at 52% 54%, #262930 0%, #17191e 56%, #111215 100%)",
+        }}
+      >
+        {/* Toprække: Bilnavn + chevron til venstre (1:1 som Tesla-appen), Elpris + Gæst til højre */}
+        <div className="flex items-start justify-between gap-3 relative z-30">
+          <div className="min-w-0 relative">
+            <button
+              type="button"
+              onClick={() => {
+                if (state.vehicles.length > 1) setVehicleMenuOpen((o) => !o);
+              }}
+              className={`inline-flex items-center gap-1.5 text-left ${
+                state.vehicles.length > 1 ? "ev-press cursor-pointer" : "cursor-default"
+              }`}
+            >
+              <h1 className="text-[26px] sm:text-[28px] leading-tight font-bold tracking-tight text-white truncate">
+                {v.name}
+              </h1>
+              <ChevronDown
+                className={`w-5 h-5 text-zinc-400 shrink-0 transition-transform ${
+                  vehicleMenuOpen ? "rotate-180" : ""
+                } ${state.vehicles.length > 1 ? "opacity-90" : "opacity-55"}`}
+              />
+            </button>
+
+            {vehicleMenuOpen && state.vehicles.length > 1 && (
+              <div className="absolute left-0 top-10 min-w-[210px] rounded-2xl bg-[#1e2025] border border-white/12 shadow-2xl p-1.5 z-40">
+                {state.vehicles.map((item) => {
+                  const active = item.vehicle.id === v.id;
+                  return (
+                    <button
+                      key={item.vehicle.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectVehicle(item.vehicle.id);
+                        setVehicleMenuOpen(false);
+                      }}
+                      className={`w-full px-3 py-2 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 ${
+                        active ? "bg-white/12 text-white" : "text-zinc-300 hover:bg-white/[0.06]"
+                      }`}
+                    >
+                      <span className="truncate">{item.vehicle.name}</span>
+                      {item.vehicle.soc != null && (
+                        <span className="text-xs tabular text-zinc-400">{Math.round(item.vehicle.soc)}%</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Horisontalt Tesla-batteri + % / km (tryk skifter mellem % og km ligesom i Tesla-appen) */}
+            <div className="mt-1.5 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowBatteryKm((s) => !s)}
+                title="Tryk for at skifte mellem % og km"
+                className="ev-press inline-flex items-center gap-2.5 group"
               >
-                <span className="w-1.5 h-1.5 rounded-full" style={{ background: tone.fg }} />
-                {view.activity.label}
-              </span>
-            </div>
-            <p className="text-sm text-[var(--ink-muted)] mt-1">
-              {v.model_name || "Elbil"} ({v.chemistry.toUpperCase()}) · {v.capacity_kwh.toLocaleString("da-DK")} kWh
-              {tel?.location_name ? ` · ${tel.location_name}` : tel?.is_home ? " · Hjemme" : ""}
-            </p>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ink-faint)] mt-1 tabular">
-              {v.last_api_sync && <span>Opdateret {fmtTime(v.last_api_sync)}</span>}
-              {tel?.inside_temp_c != null && (
-                <span>
-                  Kabine {Math.round(tel.inside_temp_c)}°
-                  {tel.outside_temp_c != null ? ` · Ude ${Math.round(tel.outside_temp_c)}°` : ""}
+                <span className="relative inline-flex items-center">
+                  <span className="w-[34px] h-[15px] rounded-[3.5px] border border-zinc-500/75 bg-white/[0.07] p-[1.5px] flex items-center overflow-hidden">
+                    <span
+                      className="h-full rounded-[2px] transition-all duration-500"
+                      style={{
+                        width: `${Math.max(6, socPct)}%`,
+                        background: isActivelyCharging
+                          ? "#30d158"
+                          : socPct <= 18
+                            ? "#ef4444"
+                            : "#8a8e96",
+                      }}
+                    />
+                  </span>
+                  <span className="w-[2px] h-[6px] rounded-r-[1.5px] bg-zinc-500/75 ml-[1px]" />
                 </span>
+                <span className="text-[15px] font-bold tabular text-zinc-300 group-hover:text-white transition-colors">
+                  {showBatteryKm && v.range_km != null ? `${Math.round(v.range_km)} km` : `${socPct}%`}
+                </span>
+              </button>
+
+              {effChargeLimit < 100 && (
+                <button
+                  type="button"
+                  onClick={() => setLimitOpen(true)}
+                  className="text-xs font-medium text-zinc-500 hover:text-zinc-300 tabular"
+                >
+                  · Mål {effChargeLimit}%
+                </button>
               )}
             </div>
+
+            {/* Rolig Tesla-statuslinje under batteriet */}
+            <p className="text-[13px] font-medium text-zinc-400 mt-1 truncate">
+              {teslaStatusLine}
+              {tel?.location_name ? ` · ${tel.location_name}` : ""}
+            </p>
           </div>
 
-          <BatteryRing
-            soc={v.soc ?? 0}
-            targetSoc={view.effective_target_soc}
-            rangeKm={v.range_km}
-            charging={v.charging}
-          />
+          {/* Højre top: Elpris nu + hurtig Gæst-knap */}
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline-flex items-center px-2.5 py-1.5 rounded-full text-xs font-semibold tabular bg-white/[0.06] border border-white/[0.09] text-zinc-300">
+              {fmtPrice(state.price_now, state.currency)}
+            </span>
+
+            {state.chargers.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeGuest) {
+                    onToast("Gæsteladning er aktiv — brug Stop-knappen øverst for at afslutte.");
+                  } else {
+                    setGuestOpen(true);
+                  }
+                }}
+                className={`ev-press px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap border min-h-[34px] flex items-center gap-1.5 transition-colors ${
+                  activeGuest
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/45"
+                    : "bg-white/[0.07] text-zinc-200 border-white/[0.11] hover:bg-white/[0.13] hover:text-white"
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>
+                  {activeGuest
+                    ? activeGuest.guest_name && activeGuest.guest_name.toLowerCase() !== "gæst"
+                      ? `Gæst · ${activeGuest.guest_name}`
+                      : "Gæst aktiv"
+                    : "Gæst"}
+                </span>
+                {activeGuest && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Live 360° 3D Tesla-scene */}
+        {/* Live 360° 3D Tesla-scene (med 3D-ladestander, grøn LED og grønt ladekabel når sat til!) */}
         <TeslaHeroStage
           vehicle={v}
           telemetry={tel}
@@ -419,7 +485,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           sentryOn={effSentry}
           driverTemp={effDriverTemp}
           isPlugged={Boolean(isPlugged)}
-          isCharging={Boolean(v.charging || liveKw > 0.4)}
+          isCharging={isActivelyCharging}
           liveKw={liveKw}
           accentColor={tone.fg}
           flashPulse={flashPulse}
@@ -462,20 +528,35 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
           }}
         />
 
-        {/* Nøgletal-række */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--line)]">
-          <StatCell label="Elpris nu" value={fmtPrice(state.price_now, state.currency)} />
-          <StatCell
+        {/* Versionsnoter-kort (som i Tesla-appen når car_version kendes) + nøgletal-række */}
+        {effDetails.car_version && (
+          <button
+            type="button"
+            onClick={() => setMoreControlsOpen(true)}
+            className="ev-press w-full mb-3 px-4 py-3 rounded-2xl bg-white/[0.05] hover:bg-white/[0.08] border border-white/[0.07] flex items-center justify-between gap-3 text-left transition-colors"
+          >
+            <div>
+              <div className="text-sm font-semibold text-white">Softwareversion</div>
+              <div className="text-xs text-zinc-400 tabular mt-0.5">{effDetails.car_version}</div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+          </button>
+        )}
+
+        {/* Mørke nøgletal-chips i bunden af showroom-kortet */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-white/[0.07]">
+          <HeroMetricCell label="Elpris nu" value={fmtPrice(state.price_now, state.currency)} />
+          <HeroMetricCell
             label={isPlugged ? "Ladeeffekt" : "Klar senest"}
             value={isPlugged ? fmtKw(liveKw) : v.ready_by}
-            accent={isPlugged && liveKw > 0.2 ? "var(--charge)" : undefined}
+            accent={isPlugged && liveKw > 0.2 ? "#30d158" : undefined}
           />
-          <StatCell
+          <HeroMetricCell
             label={blocks.length > 0 ? (isPlugged ? "Næste ladeblok" : "Hvis sat til nu") : "Klar senest"}
             value={blocks.length > 0 ? `${fmtTime(blocks[0].start)}–${fmtTime(blocks[0].end)}` : v.ready_by}
-            accent={blocks.length > 0 ? "var(--drive)" : undefined}
+            accent={blocks.length > 0 ? "#38bdf8" : undefined}
           />
-          <StatCell
+          <HeroMetricCell
             label={tel?.odometer_km ? "Kilometerstand" : "Planlagt effekt"}
             value={tel?.odometer_km ? fmtKm(tel.odometer_km) : fmtKw(view.plan_power_kw)}
           />
@@ -483,8 +564,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
 
         {/* Dry-Run Shadow-beslutning */}
         {state.dry_run && view.shadow_decision && (
-          <div className="mt-3 px-3.5 py-2.5 rounded-xl bg-[var(--warn-soft)] border border-[var(--warn)]/30 text-xs text-[var(--ink)] flex items-center gap-2">
-            <Shield className="w-4 h-4 shrink-0 text-[var(--warn)]" />
+          <div className="mt-3 px-3.5 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/30 text-xs text-amber-100 flex items-center gap-2">
+            <Shield className="w-4 h-4 shrink-0 text-amber-400" />
             <span>{view.shadow_decision}</span>
           </div>
         )}
@@ -757,17 +838,6 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
         }}
         onError={(msg) => onToast(msg, true)}
       />
-    </div>
-  );
-}
-
-function StatCell({ label, value, accent }: { label: string; value: string; accent?: string }) {
-  return (
-    <div className="ev-subpanel px-3 py-2.5">
-      <div className="text-[11px] text-[var(--ink-muted)]">{label}</div>
-      <div className="text-sm font-semibold tabular mt-0.5 truncate" style={accent ? { color: accent } : undefined}>
-        {value}
-      </div>
     </div>
   );
 }
@@ -1243,6 +1313,17 @@ function OneTimeTripSheet({
         )}
       </div>
     </ModalSheet>
+  );
+}
+
+function HeroMetricCell({ label, value, accent }: { label: string; value: string; accent?: string }) {
+  return (
+    <div className="px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+      <div className="text-[11px] font-medium text-zinc-400 truncate">{label}</div>
+      <div className="text-sm font-bold tabular mt-0.5 truncate" style={{ color: accent || "#f4f4f5" }}>
+        {value}
+      </div>
+    </div>
   );
 }
 
