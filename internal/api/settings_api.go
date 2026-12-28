@@ -534,6 +534,7 @@ func (s *Server) handlePatchChargerFull(w http.ResponseWriter, r *http.Request, 
 	if body.Driver != nil && strings.TrimSpace(*body.Driver) != "" {
 		target.Driver = strings.ToLower(strings.TrimSpace(*body.Driver))
 	}
+	oldMax := target.MaxCurrentA
 	if body.MaxCurrentA != nil && *body.MaxCurrentA >= 6 && *body.MaxCurrentA <= 32 {
 		target.MaxCurrentA = *body.MaxCurrentA
 	}
@@ -585,6 +586,9 @@ func (s *Server) handlePatchChargerFull(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	s.db.AppendEvent("charge", "info", target.ID, fmt.Sprintf("Ladeboks '%s' opdateret af %s", target.Name, u.Username), "bruger", "ok")
+	if target.MaxCurrentA != oldMax {
+		s.eng.SetMaxCurrent(r.Context(), *target, u.Username)
+	}
 	s.eng.ReloadCharger(target.ID)
 	writeJSON(w, http.StatusOK, target)
 }

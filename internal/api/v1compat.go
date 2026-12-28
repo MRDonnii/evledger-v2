@@ -546,6 +546,7 @@ func (s *Server) handleV1PatchCharger(w http.ResponseWriter, r *http.Request, u 
 		writeError(w, http.StatusBadRequest, "Ugyldig JSON")
 		return
 	}
+	oldMax := target.MaxCurrentA
 	if patch.MaxCurrent != nil && *patch.MaxCurrent >= 6 && *patch.MaxCurrent <= 32 {
 		target.MaxCurrentA = *patch.MaxCurrent
 	}
@@ -563,6 +564,9 @@ func (s *Server) handleV1PatchCharger(w http.ResponseWriter, r *http.Request, u 
 		return
 	}
 	s.db.AppendEvent("charge", "info", target.ID, fmt.Sprintf("%s opdateret af %s (max=%.0f A)", target.Name, u.Username, target.MaxCurrentA), "bruger", "gemt")
+	if target.MaxCurrentA != oldMax {
+		s.eng.SetMaxCurrent(r.Context(), *target, u.Username)
+	}
 	s.eng.TriggerTick()
 	writeJSON(w, http.StatusOK, target)
 }
@@ -593,7 +597,7 @@ func (s *Server) handleV1HABridgePush(w http.ResponseWriter, r *http.Request, _ 
 				if upd.Charging != nil {
 					v.Charging = *upd.Charging
 				}
-				_ = s.db.SaveVehicle(v)
+				_ = s.db.UpdateVehicleLive(v)
 				break
 			}
 		}

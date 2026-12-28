@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -17,7 +18,11 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/domain"
 )
 
-const zaptecBaseURL = "https://api.zaptec.com"
+// zaptecBaseURL kan peges mod en efterligning i prøver.
+var zaptecBaseURL = "https://api.zaptec.com"
+
+// ErrNothingSent: ladeboksen er allerede åben og tilbyder strøm, så der var intet at sende.
+var ErrNothingSent = errors.New("ladeboksen tilbyder allerede strøm – intet sendt")
 
 // ZaptecClient er den direkte Zaptec Cloud-driver med alle indbyggede sikkerhedsregler:
 //   - Respekterer StateId -2 (IsOnline) og sender aldrig kommandoer til en offline boks.
@@ -42,8 +47,10 @@ type ZaptecClient struct {
 	nextRegularPoll time.Time
 	lastCmd         string
 	setpointA       *float64
+	finalStop       bool // Ladeboksen har fået et endeligt stop (StateId 718)
 	lastSessionID   string
 	lastError       string
+	clock           func() time.Time
 	cachedTel       *domain.ChargerTelemetry
 }
 
@@ -59,6 +66,36 @@ func NewZaptecClient(localID string, cfg map[string]any, phases int) *ZaptecClie
 		phases:    phases,
 		client:    SharedHTTPClient,
 		online:    true,
+		clock:     time.Now,
+	}
+}
+
+// SetClock bruges af prøver, der spoler en hel nat igennem.
+func (z *ZaptecClient) SetClock(clock func() time.Time) {
+	z.mu.Lock()
+	z.clock = clock
+	z.mu.Unlock()
+}
+
+// SetZaptecBaseURL peger alle Zaptec-kald mod en efterligning i prøver. Returnerer den gamle adresse.
+func SetZaptecBaseURL(u string) string {
+	old := zaptecBaseURL
+	zaptecBaseURL = u
+	return old
+}
+
+// LastCommand er den seneste kommando, der er sendt. Gemmes, så start efter en genstart stadig passer.
+func (z *ZaptecClient) LastCommand() string {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	return z.lastCmd
+}
+
+func (z *ZaptecClient) RestoreLastCommand(cmd string) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if z.lastCmd == "" {
+		z.lastCmd = cmd
 	}
 }
 
@@ -79,7 +116,7 @@ func (z *ZaptecClient) LastError() string {
 }
 
 func (z *ZaptecClient) ensureTokenLocked(ctx context.Context) (string, error) {
-	if z.token != "" && time.Now().Before(z.tokenExp.Add(-60*time.Second)) {
+	if z.token != "" && z.clock().Before(z.tokenExp.Add(-60*time.Second)) {
 		return z.token, nil
 	}
 	form := url.Values{}
@@ -115,22 +152,22 @@ func (z *ZaptecClient) ensureTokenLocked(ctx context.Context) (string, error) {
 		tok.ExpiresIn = 3600
 	}
 	z.token = tok.AccessToken
-	z.tokenExp = time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second)
+	z.tokenExp = z.clock().Add(time.Duration(tok.ExpiresIn) * time.Second)
 	return z.token, nil
 }
 
 func (z *ZaptecClient) Poll(ctx context.Context) domain.ChargerTelemetry {
-	now := time.Now().UTC()
+	now := z.clock().UTC()
 	if !z.Configured() {
 		return domain.ChargerTelemetry{ChargerID: z.localID, State: domain.ChargerUnknown, Online: false, ActivePhases: z.phases, UpdatedAt: now}
 	}
 
 	z.mu.Lock()
-	if z.failCount > 0 && time.Now().Before(z.nextPollAt) {
+	if z.failCount > 0 && z.clock().Before(z.nextPollAt) {
 		z.mu.Unlock()
 		return domain.ChargerTelemetry{ChargerID: z.localID, State: domain.ChargerOffline, Online: false, ActivePhases: z.phases, UpdatedAt: now}
 	}
-	if z.cachedTel != nil && time.Now().Before(z.nextRegularPoll) {
+	if z.cachedTel != nil && z.clock().Before(z.nextRegularPoll) {
 		cp := *z.cachedTel
 		z.mu.Unlock()
 		return cp
@@ -169,7 +206,7 @@ func (z *ZaptecClient) Poll(ctx context.Context) domain.ChargerTelemetry {
 		}
 		z.mu.Lock()
 		z.failCount++
-		z.nextPollAt = time.Now().Add(time.Duration(waitS) * time.Second)
+		z.nextPollAt = z.clock().Add(time.Duration(waitS) * time.Second)
 		z.cachedTel = nil
 		z.lastError = fmt.Sprintf("Zaptec 429 rate-limit (venter %.0fs)", waitS)
 		z.mu.Unlock()
@@ -217,13 +254,16 @@ func (z *ZaptecClient) Poll(ctx context.Context) domain.ChargerTelemetry {
 	z.online = onlineStr != "0" && onlineStr != "false"
 	if !z.online {
 		z.cachedTel = nil
-		z.nextRegularPoll = time.Now().Add(120 * time.Second)
+		z.nextRegularPoll = z.clock().Add(120 * time.Second)
 		z.lastError = "Laderen er offline i Zaptec-skyen; data er gamle"
 		return domain.ChargerTelemetry{ChargerID: z.localID, State: domain.ChargerOffline, Online: false, ActivePhases: z.phases, UpdatedAt: now}
 	}
 
 	mode := strings.TrimSpace(obs[710])
+	prevMode := z.mode
 	z.mode = mode
+	fs := strings.ToLower(strings.TrimSpace(obs[718]))
+	z.finalStop = fs == "1" || fs == "true"
 	z.lastError = ""
 	z.lastSessionID = strings.TrimSpace(obs[721])
 
@@ -272,9 +312,14 @@ func (z *ZaptecClient) Poll(ctx context.Context) domain.ChargerTelemetry {
 	}
 
 	if st == domain.ChargerDisconnected {
-		z.nextRegularPoll = time.Now().Add(120 * time.Second)
+		z.lastCmd = "" // Et stop gælder kun den tilslutning, det blev sendt i
+	}
+	if st == domain.ChargerDisconnected && prevMode != "" && prevMode != mode {
+		z.nextRegularPoll = z.clock().Add(60 * time.Second) // Kablet er lige taget ud: bekræft det med én aflæsning til
+	} else if st == domain.ChargerDisconnected {
+		z.nextRegularPoll = z.clock().Add(120 * time.Second)
 	} else {
-		z.nextRegularPoll = time.Now().Add(30 * time.Second)
+		z.nextRegularPoll = z.clock().Add(30 * time.Second)
 	}
 
 	updatedAt := now
@@ -308,7 +353,7 @@ func (z *ZaptecClient) noteFailure(err error, now time.Time) domain.ChargerTelem
 		exp = 4
 	}
 	delay := math.Min(120.0, 10.0*math.Pow(2, float64(exp)))
-	z.nextPollAt = time.Now().Add(time.Duration(delay) * time.Second)
+	z.nextPollAt = z.clock().Add(time.Duration(delay) * time.Second)
 	z.lastError = err.Error()
 	return domain.ChargerTelemetry{ChargerID: z.localID, State: domain.ChargerOffline, Online: false, ActivePhases: z.phases, UpdatedAt: now}
 }
@@ -349,7 +394,7 @@ func (z *ZaptecClient) checkOnlineLocked(cmd string) error {
 }
 
 func (z *ZaptecClient) pollSoonLocked() {
-	soon := time.Now().Add(10 * time.Second)
+	soon := z.clock().Add(10 * time.Second)
 	if z.nextRegularPoll.IsZero() || z.nextRegularPoll.After(soon) {
 		z.nextRegularPoll = soon
 	}
@@ -363,7 +408,7 @@ func (z *ZaptecClient) Start(ctx context.Context) error {
 		return err
 	}
 	mode := z.mode
-	lastCmd := z.lastCmd
+	stopped := z.finalStop || z.lastCmd == "506"
 	z.mu.Unlock()
 
 	switch {
@@ -371,10 +416,10 @@ func (z *ZaptecClient) Start(ctx context.Context) error {
 		return z.Authorize(ctx)
 	case mode == "5":
 		return z.sendCommand(ctx, 507)
-	case mode == "3" && lastCmd == "506":
+	case mode == "3" && stopped:
 		return z.sendCommand(ctx, 507)
 	case mode == "3":
-		return nil // Allerede autoriseret og tilbyder strøm
+		return ErrNothingSent // Allerede autoriseret og tilbyder strøm
 	default:
 		return fmt.Errorf("Zaptec start ikke sendt i tilstand %q", mode)
 	}

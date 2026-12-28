@@ -75,10 +75,7 @@ func (h *HAClient) NotifyWithError(ctx context.Context, targetsCSV, title, messa
 		if svc == "" {
 			continue
 		}
-		if err := h.CallService(ctx, "notify", svc, map[string]any{
-			"title":   title,
-			"message": message,
-		}); err != nil {
+		if err := h.CallService(ctx, "notify", svc, notifyPayload(title, message)); err != nil {
 			lastErr = err
 		} else {
 			sent++
@@ -652,6 +649,19 @@ func (h *HAClient) SendVehicleCommand(ctx context.Context, haConfigJSON, command
 	}
 }
 
+// notifyPayload giver alle beskeder samme ikon, så de er til at kende på telefonen.
+func notifyPayload(title, message string) map[string]any {
+	return map[string]any{
+		"title":   title,
+		"message": message,
+		"data": map[string]any{
+			"notification_icon":       "mdi:ev-station",
+			"notification_icon_color": "white",
+			"color":                   "#16a34a",
+		},
+	}
+}
+
 func (h *HAClient) Notify(ctx context.Context, targetsCSV, title, message string) {
 	if !h.Configured() || strings.TrimSpace(targetsCSV) == "" {
 		return
@@ -661,9 +671,6 @@ func (h *HAClient) Notify(ctx context.Context, targetsCSV, title, message string
 		if svc == "" {
 			continue
 		}
-		_ = h.CallService(ctx, "notify", svc, map[string]any{
-			"title":   title,
-			"message": message,
-		})
+		_ = h.CallService(ctx, "notify", svc, notifyPayload(title, message))
 	}
 }

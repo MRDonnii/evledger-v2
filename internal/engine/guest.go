@@ -206,6 +206,9 @@ func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*do
 					} else {
 						_ = e.executeChargerCommand(ctx, ch, domain.ActionStop, 0)
 					}
+					if max := int(math.Round(ch.MaxCurrentA)); cp.Amps > 0 && cp.Amps != max {
+						e.SetMaxCurrent(ctx, ch, "gæsteladning slut") // Tilbage til fuld strøm til husets egen bil
+					}
 					break
 				}
 			}
@@ -289,8 +292,7 @@ func (e *Engine) evaluateGuestCharger(
 			_, _ = e.StopGuestCharge(context.Background(), "system", fmt.Sprintf("kWh-loft nået (%.1f kWh)", *maxKwh))
 		}()
 		return core.ControlOutput{
-			Action:      domain.ActionStop,
-			Priority:    true,
+			Action:      domain.ActionNone, // StopGuestCharge sender selv stoppet
 			Explanation: fmt.Sprintf("Gæst (%s): Loft på %.1f kWh nået – stopper ladning.", guestName, *maxKwh),
 		}, "Gæst · " + guestName
 	}
@@ -308,7 +310,7 @@ func (e *Engine) evaluateGuestCharger(
 
 	// 3. Styr ladeboksen til at lade direkte med valgte ampere
 	ctrl := e.controllerFor(ch.ID)
-	out := ctrl.Step(core.ControlInput{
+	out := ctrl.Decide(core.ControlInput{
 		Now:           now,
 		ChargerOnline: tel.Online,
 		DataAge:       now.Sub(tel.UpdatedAt),
@@ -316,8 +318,9 @@ func (e *Engine) evaluateGuestCharger(
 		Mode:          domain.ModeNow,
 		WantChargeNow: true,
 		TargetReached: false,
+		DataAt:        tel.UpdatedAt,
+		SessionID:     zaptecSID,
 		DesiredAmps:   amps,
-		CurrentAmps:   int(math.Round(tel.CurrentA)),
 	})
 	if out.Explanation == "" {
 		if tel.State == domain.ChargerDisconnected {

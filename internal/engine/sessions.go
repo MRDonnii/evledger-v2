@@ -3,6 +3,7 @@ package engine
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -14,22 +15,55 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
+// activeCharge er den ladning, der er i gang. Den gemmes løbende, så en genstart fortsætter samme ladning.
 type activeCharge struct {
-	ID         string
-	ChargerID  string
-	ChargerNm  string
-	VehicleID  string
-	VehicleNm  string
-	StartedAt  time.Time
-	LastEnergy float64
-	Kwh        float64
-	Cost       float64
-	Currency   string
-	StartSoc   *float64
-	EndSoc     *float64
-	LastActive time.Time
-	ZaptecSID  string
-	Persisted  bool
+	ID         string    `json:"id"`
+	ChargerID  string    `json:"charger_id"`
+	ChargerNm  string    `json:"charger_name"`
+	VehicleID  string    `json:"vehicle_id"`
+	VehicleNm  string    `json:"vehicle_name"`
+	StartedAt  time.Time `json:"started_at"`
+	LastEnergy float64   `json:"last_energy"` // Målerens seneste tal
+	HasMeter   bool      `json:"has_meter"`   // Ladeboksen har en måler, der tæller
+	Kwh        float64   `json:"kwh"`
+	Cost       float64   `json:"cost"`
+	Currency   string    `json:"currency"`
+	StartSoc   *float64  `json:"start_soc"`
+	EndSoc     *float64  `json:"end_soc"`
+	LastActive time.Time `json:"last_active"` // Sidst bilen trak strøm
+	LastSeen   time.Time `json:"last_seen"`   // Sidste måling
+	ZaptecSID  string    `json:"session_id"`
+}
+
+// maxChargeKw bruges kun til at afvise umulige spring i måleren.
+const maxChargeKw = 45.0
+
+// add lægger det nye forbrug til. Er der en måler, tæller kun den. Effekt gange tid bruges kun uden måler.
+func (c *activeCharge) add(now time.Time, tel domain.ChargerTelemetry, priceNow *float64) {
+	dt := now.Sub(c.LastSeen).Hours()
+	c.LastSeen = now
+	delta := 0.0
+	switch {
+	case tel.EnergyKwh > c.LastEnergy:
+		c.HasMeter = true
+		if d := tel.EnergyKwh - c.LastEnergy; d <= maxChargeKw*math.Max(dt, 0.02)+1 || d < 120 && dt > 0.2 {
+			delta = d
+		}
+	case tel.EnergyKwh < c.LastEnergy:
+		// Måleren er begyndt forfra
+		if tel.EnergyKwh <= maxChargeKw*math.Max(dt, 0.02) {
+			delta = tel.EnergyKwh
+		}
+	case !c.HasMeter && tel.EnergyKwh == 0 && tel.PowerW >= 100 && dt > 0 && dt < 0.2:
+		delta = tel.PowerW / 1000 * dt
+	}
+	c.LastEnergy = tel.EnergyKwh
+	if delta > 0 {
+		c.Kwh += delta
+		if priceNow != nil {
+			c.Cost += delta * *priceNow
+		}
+	}
 }
 
 type activeTrip struct {
@@ -54,6 +88,7 @@ type activeTrip struct {
 type SessionTracker struct {
 	mu      sync.Mutex
 	charges map[string]*activeCharge
+	idle    map[string]float64 // Målerens tal, sidst boksen stod stille. Så tæller det første halve minut også med.
 	trips   map[string]*activeTrip
 	routes  map[string]*liveRoute
 }
@@ -73,6 +108,7 @@ type liveRoute struct {
 func NewSessionTracker() *SessionTracker {
 	return &SessionTracker{
 		charges: map[string]*activeCharge{},
+		idle:    map[string]float64{},
 		trips:   map[string]*activeTrip{},
 		routes:  map[string]*liveRoute{},
 	}
@@ -160,6 +196,10 @@ func (st *SessionTracker) ObserveCharger(
 					startSoc = &s
 				}
 			}
+			from := tel.EnergyKwh
+			if idle, ok := st.idle[ch.ID]; ok && idle <= from && from-idle < 2 {
+				from = idle
+			}
 			cur = &activeCharge{
 				ID:         newShortID("chg"),
 				ChargerID:  ch.ID,
@@ -167,49 +207,45 @@ func (st *SessionTracker) ObserveCharger(
 				VehicleID:  vid,
 				VehicleNm:  vname,
 				StartedAt:  now,
-				LastEnergy: tel.EnergyKwh,
-				Kwh:        0,
-				Cost:       0,
+				LastEnergy: from,
+				HasMeter:   tel.EnergyKwh > 0,
 				Currency:   currency,
 				StartSoc:   startSoc,
 				EndSoc:     startSoc,
 				LastActive: now,
+				LastSeen:   now,
 				ZaptecSID:  zaptecSID,
 			}
+			cur.add(now, tel, priceNow)
 			st.charges[ch.ID] = cur
-		} else {
-			deltaKwh := 0.0
-			if tel.EnergyKwh > cur.LastEnergy && (tel.EnergyKwh-cur.LastEnergy) < 120.0 {
-				deltaKwh = tel.EnergyKwh - cur.LastEnergy
-			} else if dt := now.Sub(cur.LastActive).Hours(); dt > 0 && dt < 0.2 {
-				deltaKwh = (tel.PowerW / 1000.0) * dt
+			return nil
+		}
+		cur.add(now, tel, priceNow)
+		if zaptecSID != "" {
+			cur.ZaptecSID = zaptecSID
+		}
+		if !isGuest && veh != nil && veh.Soc != nil {
+			s := *veh.Soc
+			if cur.StartSoc == nil {
+				cur.StartSoc = &s
 			}
-			cur.LastEnergy = tel.EnergyKwh
-			if deltaKwh > 0 {
-				cur.Kwh += deltaKwh
-				if priceNow != nil {
-					cur.Cost += deltaKwh * (*priceNow)
-				}
-			}
-			if !isGuest && veh != nil && veh.Soc != nil {
-				s := *veh.Soc
-				if cur.StartSoc == nil {
-					cur.StartSoc = &s
-				}
-				cur.EndSoc = &s
-			}
-			cur.LastActive = now
-			// Gem løbende hver gang vi passerer 0.2 kWh så data aldrig mistes ved strømafbrydelse/genstart
-			if cur.Kwh >= 0.2 {
-				_ = db.SaveSession(cur.toDomain(now))
-				cur.Persisted = true
-			}
+			cur.EndSoc = &s
+		}
+		cur.LastActive = now
+		// Gem løbende, så intet mistes ved strømafbrydelse
+		if cur.Kwh >= 0.2 {
+			_ = db.SaveSession(cur.toDomain(now))
 		}
 		return nil
 	}
 
+	st.idle[ch.ID] = tel.EnergyKwh
+
 	// Ikke længere aktiv ladning: afslut ved frakobling eller efter 35 min uden ladning (efter opdateret slut-SoC)
 	if cur != nil {
+		if !isDisconnected && tel.EnergyKwh > cur.LastEnergy {
+			cur.add(now, tel, priceNow) // Det sidste, måleren nåede at tælle, før bilen stoppede
+		}
 		if !isGuest && veh != nil && veh.Soc != nil {
 			s := *veh.Soc
 			cur.EndSoc = &s
@@ -221,6 +257,37 @@ func (st *SessionTracker) ObserveCharger(
 		}
 	}
 	return nil
+}
+
+// ExportCharge giver den igangværende ladning som JSON (tom, når der ingen er).
+func (st *SessionTracker) ExportCharge(chargerID string) string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cur := st.charges[chargerID]
+	if cur == nil {
+		return ""
+	}
+	raw, _ := json.Marshal(cur)
+	return string(raw)
+}
+
+func (st *SessionTracker) HasCharge(chargerID string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.charges[chargerID] != nil
+}
+
+// ImportCharge fortsætter en ladning, der var i gang før en genstart.
+func (st *SessionTracker) ImportCharge(chargerID, raw string) {
+	var c activeCharge
+	if raw == "" || json.Unmarshal([]byte(raw), &c) != nil || c.ID == "" {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.charges[chargerID] == nil {
+		st.charges[chargerID] = &c
+	}
 }
 
 // ActiveStats returnerer løbende leverede kWh og pris for en igangværende session på ladeboksen.
@@ -275,7 +342,11 @@ func (st *SessionTracker) finalizeChargeLocked(db *store.DB, cur *activeCharge, 
 	if cur.Kwh < 0.1 {
 		return nil
 	}
-	sess := cur.toDomain(now)
+	ended := now
+	if !cur.LastActive.IsZero() && now.Sub(cur.LastActive) > 2*time.Minute {
+		ended = cur.LastActive // Ladningen sluttede, da bilen holdt op med at trække strøm
+	}
+	sess := cur.toDomain(ended)
 	_ = db.SaveSession(sess)
 	db.AppendEvent("charge", "info", cur.ChargerID,
 		fmt.Sprintf("Ladning afsluttet: %s · %.2f kWh · %.2f %s", cur.VehicleNm, sess.Kwh, sess.Cost, sess.Currency),

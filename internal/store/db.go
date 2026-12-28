@@ -320,6 +320,17 @@ ALTER TABLE vehicle_telemetry ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'
 ALTER TABLE vehicle_telemetry ADD COLUMN heading REAL;
 `,
 	},
+	{
+		version: 5,
+		name:    "runtime_state",
+		sql: `
+CREATE TABLE IF NOT EXISTS runtime_state (
+	key        TEXT PRIMARY KEY,
+	value      TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+`,
+	},
 }
 
 func (d *DB) migrate() error {

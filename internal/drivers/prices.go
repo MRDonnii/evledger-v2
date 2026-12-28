@@ -29,8 +29,8 @@ var SharedHTTPClient = &http.Client{
 type PriceFetcher struct {
 	Client *http.Client
 
-	mu               sync.Mutex
-	cachedSupplierID string
+	mu                sync.Mutex
+	cachedSupplierID  string
 	cachedSupplierKey string
 }
 

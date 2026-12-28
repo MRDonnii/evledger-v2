@@ -222,6 +222,32 @@ func (d *DB) SetSetting(key, value string) error {
 	return err
 }
 
+// SaveRuntime gemmer motorens hukommelse (plan, styring, igangværende ladning), så en genstart ikke glemmer den.
+func (d *DB) SaveRuntime(key, value string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`INSERT INTO runtime_state (key, value, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+		key, value, time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+// LoadRuntime henter gemt hukommelse. Tom tekst betyder, at der ikke er noget gemt.
+func (d *DB) LoadRuntime(key string) string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	var v string
+	_ = d.sql.QueryRow(`SELECT value FROM runtime_state WHERE key = ?`, key).Scan(&v)
+	return v
+}
+
+func (d *DB) DeleteRuntime(key string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`DELETE FROM runtime_state WHERE key = ?`, key)
+	return err
+}
+
 // --- Vehicles ---
 
 func (d *DB) ListVehicles() ([]domain.Vehicle, error) {
@@ -489,6 +515,44 @@ func (d *DB) SaveLearnedRate(vehicleID string, rb domain.RateBand) error {
 }
 
 // --- Active Plans ---
+
+// UpdateVehicleLive gemmer kun målingerne fra bilen. Brugerens valg (tilstand, mål, klar kl.) røres aldrig,
+// så et valg, der laves, mens bilen bliver spurgt, ikke bliver skrevet over.
+func (d *DB) UpdateVehicleLive(v domain.Vehicle) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`UPDATE vehicles SET soc=?, range_km=?, plugged=?, charging=?, last_api_sync=?, supports_commands=? WHERE id=?`,
+		nullFloat(v.Soc), nullFloat(v.RangeKm), boolInt(v.Plugged), boolInt(v.Charging), v.LastAPISync, boolInt(v.SupportsCommands), v.ID)
+	return err
+}
+
+// EndOneTimeMode sætter bilen tilbage til sin normale tilstand, men kun hvis den stadig står på den gamle.
+func (d *DB) EndOneTimeMode(vehicleID, from, to string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	res, err := d.sql.Exec(`UPDATE vehicles SET charge_mode=? WHERE id=? AND charge_mode=?`, to, vehicleID, from)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ClearSessionTarget fjerner målet, der kun gjaldt denne ene gang.
+func (d *DB) ClearSessionTarget(vehicleID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`UPDATE vehicles SET session_target_soc=NULL WHERE id=?`, vehicleID)
+	return err
+}
+
+// ClearOneTimePlan fjerner engangs-afgangen, men kun den, der er udløbet.
+func (d *DB) ClearOneTimePlan(vehicleID, deadline string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(`UPDATE vehicles SET one_time_deadline='', one_time_target_soc=NULL WHERE id=? AND one_time_deadline=?`, vehicleID, deadline)
+	return err
+}
 
 func (d *DB) SaveActivePlan(vehicleID, mode string, targetSoc float64, deadline string, blocks []domain.PlanBlock) error {
 	d.mu.Lock()

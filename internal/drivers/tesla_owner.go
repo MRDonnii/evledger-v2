@@ -26,15 +26,15 @@ const (
 
 // VehiclePollResult er resultatet af ét gratis, søvn-sikkert bil-poll.
 type VehiclePollResult struct {
-	Online      bool
-	Awake       bool
-	Soc         *float64
-	RangeKm     *float64
-	Plugged     *bool
-	Charging    *bool
-	Telemetry   domain.VehicleTelemetry
-	ReadAt      time.Time
-	Error       string
+	Online    bool
+	Awake     bool
+	Soc       *float64
+	RangeKm   *float64
+	Plugged   *bool
+	Charging  *bool
+	Telemetry domain.VehicleTelemetry
+	ReadAt    time.Time
+	Error     string
 }
 
 // TeslaOwnerClient læser live-status via det gratis Tesla Owner API (vækker aldrig sovende biler!)
@@ -107,6 +107,9 @@ const (
 
 	// Mister bilen kortvarigt mobilforbindelsen under kørsel (tunnel, dødt område), holdes seneste måling så længe.
 	drivingGrace = 2 * time.Minute
+
+	// Kan Tesla ikke svare, må den seneste måling højst være så gammel, før den ikke længere regnes for frisk.
+	staleAfter = 15 * time.Minute
 )
 
 // drivingLocked er sand når seneste måling viser en vågen bil i bevægelse, og målingen er frisk nok til at stole på.
@@ -244,6 +247,9 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 		if cached != nil {
 			cp := *cached
 			cp.Error = errMsg
+			if time.Since(cp.ReadAt) > staleAfter {
+				cp.Online = false // For gammel til at styre efter. Så spørges Home Assistant i stedet.
+			}
 			return &cp
 		}
 		return &VehiclePollResult{Online: false, Error: errMsg}
@@ -567,6 +573,7 @@ func (t *TeslaOwnerClient) fetchVehicleData(ctx context.Context, tok, vid string
 		ChargerPhases:       cs.ChargerPhases,
 		ChargeRateKmh:       chargeRateKmh,
 		MinutesToFull:       cs.MinutesToFullCharge,
+		ChargingState:       cs.ChargingState,
 		ChargeEnergyAdded:   roundPtr(cs.ChargeEnergyAdded, 2),
 		ValetMode:           vs.ValetMode,
 		SpeedLimitActive:    vs.SpeedLimitMode.Active,
@@ -674,6 +681,7 @@ func (t *TeslaOwnerClient) asleepSnapshot() *VehiclePollResult {
 	res := &VehiclePollResult{
 		Online:    true,
 		Awake:     false,
+		ReadAt:    now,
 		Soc:       soc,
 		RangeKm:   rangeKm,
 		Plugged:   plugged,

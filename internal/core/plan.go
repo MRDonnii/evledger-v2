@@ -131,29 +131,34 @@ func NextDeadline(nowLocal time.Time, readyBy string) time.Time {
 	return cand
 }
 
+// NeedKwh er den strøm, laderen skal levere for at nå fra soc til target.
+func NeedKwh(soc, target, capacityKwh float64) float64 {
+	return math.Max(0, target-soc) / 100.0 * math.Max(capacityKwh, 10.0) / ChargeEff
+}
+
 type PlanInput struct {
-	Now            time.Time
-	Mode           domain.ChargeMode
-	Soc            float64
-	TargetSoc      float64
-	CapacityKwh    float64
-	NominalKw      float64
-	FullAmps       int
-	Deadline       time.Time
-	PriceCap       float64
-	MergeGapMin    int
-	MergeMaxKr     float64
-	LearnedRates   map[int]domain.RateBand
-	PriceSlots     []domain.PriceSlot
+	Now          time.Time
+	Mode         domain.ChargeMode
+	Soc          float64
+	TargetSoc    float64
+	CapacityKwh  float64
+	NominalKw    float64
+	FullAmps     int
+	Deadline     time.Time
+	PriceCap     float64
+	MergeGapMin  int
+	MergeMaxKr   float64
+	LearnedRates map[int]domain.RateBand
+	PriceSlots   []domain.PriceSlot
 }
 
 type PlanResult struct {
-	PowerKw     float64
+	PowerKw      float64
 	PowerLearned bool
-	ChargeNow   bool
-	PlannedKwh  float64
-	PlannedCost float64
-	Blocks      []domain.PlanBlock
+	ChargeNow    bool
+	PlannedKwh   float64
+	PlannedCost  float64
+	Blocks       []domain.PlanBlock
 }
 
 // BuildPlan finder de billigste 15-min kvarterer før deadline og slår nærliggende vinduer sammen
@@ -172,13 +177,10 @@ func BuildPlan(in PlanInput) PlanResult {
 		return res
 	}
 
-	needKwh := ((in.TargetSoc - in.Soc) / 100.0) * math.Max(in.CapacityKwh, 10.0) / ChargeEff
+	needKwh := NeedKwh(in.Soc, in.TargetSoc, in.CapacityKwh)
 	if needKwh < 0.2 {
 		return res
 	}
-	kwhPerSlot := powerKw * 0.25
-	needSlots := int(math.Ceil(needKwh / kwhPerSlot))
-
 	// ModeNow: start med det samme som én sammenhængende blok
 	if in.Mode == domain.ModeNow {
 		end := in.Now.Add(time.Duration((needKwh / powerKw) * float64(time.Hour)))
@@ -194,43 +196,36 @@ func BuildPlan(in PlanInput) PlanResult {
 		return res
 	}
 
-	// Filtrér gyldige kvarterer mellem nu og deadline
-	var eligible []domain.PriceSlot
-	for _, s := range in.PriceSlots {
-		if !s.End.After(in.Now) || !s.Start.Before(in.Deadline) {
-			continue
-		}
-		if in.Mode == domain.ModePriceCap && s.Price > in.PriceCap {
-			continue
-		}
-		eligible = append(eligible, s)
-	}
+	// Kvarterer mellem nu og afgang. Det igangværende kvarter tæller kun med det, der er tilbage af det.
+	eligible := eligibleSlots(in)
 	if len(eligible) == 0 {
 		return res
 	}
 
-	// Vælg de billigste `needSlots` kvarterer (ved ens pris foretrækkes nyere/senere slots for varmt batteri før afgang)
+	// Vælg de billigste kvarterer, til behovet er dækket (ved ens pris de seneste, så batteriet er varmt ved afgang)
 	idx := make([]int, len(eligible))
 	for i := range idx {
 		idx[i] = i
 	}
-	sort.Slice(idx, func(i, j int) bool {
+	sort.SliceStable(idx, func(i, j int) bool {
 		a, b := eligible[idx[i]], eligible[idx[j]]
 		if math.Abs(a.Price-b.Price) > 1e-4 {
 			return a.Price < b.Price
 		}
 		return a.Start.After(b.Start)
 	})
-	if needSlots > len(idx) {
-		needSlots = len(idx)
+	chosen := make([]domain.PriceSlot, 0, len(idx))
+	covered := 0.0
+	for _, k := range idx {
+		if covered >= needKwh-0.01 {
+			break
+		}
+		chosen = append(chosen, eligible[k])
+		covered += slotKwh(eligible[k], powerKw)
 	}
-	chosen := make(map[int]bool, needSlots)
-	for _, k := range idx[:needSlots] {
-		chosen[k] = true
-	}
+	sort.Slice(chosen, func(i, j int) bool { return chosen[i].Start.Before(chosen[j].Start) })
 
-	// Saml valgte kvarterer til sammenhængende blokke
-	blocks := slotsToBlocks(eligible, chosen, powerKw, in.FullAmps, needKwh)
+	blocks := slotsToBlocks(chosen, powerKw, in.FullAmps, needKwh)
 
 	// Sammenlæg blokke med kort eller billigt hul (AGENTS.md punkt 5)
 	mergeGap := in.MergeGapMin
@@ -241,19 +236,21 @@ func BuildPlan(in PlanInput) PlanResult {
 	if mergeMaxKr <= 0 {
 		mergeMaxKr = 10.0
 	}
+	split := len(blocks) > 1
 	blocks = mergeBlocks(blocks, eligible, powerKw, in.FullAmps, time.Duration(mergeGap)*time.Minute, mergeMaxKr)
 
-	// Hvis planen stadig er opsplittet i 2+ vinduer, men ét sammenhængende vindue koster højst mergeMaxKr ekstra,
-	// vælges altid ét sammenhængende vindue (færrest mulige start/stop for bilen).
-	if len(blocks) > 1 && needSlots <= len(eligible) {
-		splitCost := 0.0
+	// Ét sammenhængende vindue vælges altid, når det højst koster mergeMaxKr ekstra (færrest mulige start/stop for bilen).
+	if split {
+		cost := 0.0
 		for _, b := range blocks {
-			splitCost += b.Cost
+			cost += b.Cost
 		}
-		if contig, contigCost, ok := cheapestContiguousPlanBlock(eligible, needSlots, powerKw, in.FullAmps, needKwh); ok {
-			if contigCost-splitCost <= mergeMaxKr {
-				blocks = []domain.PlanBlock{contig}
-			}
+		extra := 0.005
+		if len(blocks) > 1 {
+			extra = mergeMaxKr
+		}
+		if contig, contigCost, ok := cheapestContiguousPlanBlock(eligible, powerKw, in.FullAmps, needKwh); ok && contigCost-cost <= extra {
+			blocks = []domain.PlanBlock{contig}
 		}
 	}
 
@@ -273,126 +270,131 @@ func BuildPlan(in PlanInput) PlanResult {
 	return res
 }
 
-func slotsToBlocks(eligible []domain.PriceSlot, chosen map[int]bool, powerKw float64, amps int, totalNeedKwh float64) []domain.PlanBlock {
-	var indices []int
-	for k := range chosen {
-		indices = append(indices, k)
+// eligibleSlots er de priser, planen må bruge: mellem nu og afgang, og under prisloftet når det gælder.
+func eligibleSlots(in PlanInput) []domain.PriceSlot {
+	out := make([]domain.PriceSlot, 0, len(in.PriceSlots))
+	for _, s := range in.PriceSlots {
+		if !s.End.After(in.Now) || !s.Start.Before(in.Deadline) {
+			continue
+		}
+		if in.Mode == domain.ModePriceCap && s.Price > in.PriceCap {
+			continue
+		}
+		if s.Start.Before(in.Now) {
+			s.Start = in.Now
+		}
+		if s.End.After(in.Deadline) {
+			s.End = in.Deadline
+		}
+		if s.End.Sub(s.Start) < time.Second {
+			continue
+		}
+		out = append(out, s)
 	}
-	sort.Ints(indices)
+	sort.Slice(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
+	return out
+}
 
+func slotKwh(s domain.PriceSlot, powerKw float64) float64 {
+	return powerKw * s.End.Sub(s.Start).Hours()
+}
+
+func kwhDuration(kwh, powerKw float64) time.Duration {
+	return time.Duration(kwh / powerKw * float64(time.Hour)).Round(time.Second)
+}
+
+// costFrom er prisen for at lade kwh uden pause fra start. ok er falsk, hvis en pris undervejs mangler.
+func costFrom(slots []domain.PriceSlot, start time.Time, kwh, powerKw float64) (float64, bool) {
+	cost, at, left := 0.0, start, kwh
+	for _, s := range slots {
+		if left <= 0.01 {
+			break
+		}
+		if !s.End.After(at) {
+			continue
+		}
+		if s.Start.Sub(at) > time.Minute {
+			return 0, false
+		}
+		part := math.Min(left, powerKw*s.End.Sub(at).Hours())
+		cost += part * s.Price
+		left -= part
+		at = s.End
+	}
+	return cost, left <= 0.01
+}
+
+func slotsToBlocks(chosen []domain.PriceSlot, powerKw float64, amps int, totalNeedKwh float64) []domain.PlanBlock {
 	var blocks []domain.PlanBlock
 	remKwh := totalNeedKwh
-	var cur *domain.PlanBlock
-	for _, i := range indices {
+	for _, s := range chosen {
 		if remKwh <= 0.01 {
 			break
 		}
-		s := eligible[i]
-		slotKwh := math.Min(remKwh, powerKw*0.25)
-		slotDur := time.Duration((slotKwh / powerKw) * float64(time.Hour))
-		slotEnd := s.Start.Add(slotDur)
-		slotCost := slotKwh * s.Price
-		remKwh -= slotKwh
-
-		if cur != nil && s.Start.Sub(cur.End) <= time.Minute {
-			cur.End = slotEnd
-			cur.Kwh = round2(cur.Kwh + slotKwh)
-			cur.Cost = round2(cur.Cost + slotCost)
+		part := math.Min(remKwh, slotKwh(s, powerKw))
+		end := s.Start.Add(kwhDuration(part, powerKw))
+		remKwh -= part
+		if n := len(blocks); n > 0 && s.Start.Sub(blocks[n-1].End) <= time.Minute {
+			blocks[n-1].End = end
+			blocks[n-1].Kwh += part
+			blocks[n-1].Cost += part * s.Price
 		} else {
-			if cur != nil {
-				blocks = append(blocks, *cur)
-			}
-			cur = &domain.PlanBlock{
-				Start: s.Start, End: slotEnd, Kwh: round2(slotKwh), Cost: round2(slotCost),
-				Kw: round1(powerKw), Amps: amps,
-			}
+			blocks = append(blocks, domain.PlanBlock{
+				Start: s.Start, End: end, Kwh: part, Cost: part * s.Price, Kw: round1(powerKw), Amps: amps,
+			})
 		}
 	}
-	if cur != nil {
-		blocks = append(blocks, *cur)
+	for i := range blocks {
+		blocks[i].Kwh = round2(blocks[i].Kwh)
+		blocks[i].Cost = round2(blocks[i].Cost)
 	}
 	return blocks
 }
 
+// mergeBlocks lægger naboblokke sammen, når hullet er kort og merprisen lille.
+// Der lægges aldrig sammen hen over et hul, hvor prisen mangler eller er over loftet.
 func mergeBlocks(blocks []domain.PlanBlock, eligible []domain.PriceSlot, powerKw float64, amps int, maxGap time.Duration, maxExtraKr float64) []domain.PlanBlock {
-	if len(blocks) <= 1 {
-		return blocks
-	}
-	for len(blocks) > 1 {
-		mergedAny := false
+	for merged := true; merged && len(blocks) > 1; {
+		merged = false
 		for i := 0; i < len(blocks)-1; i++ {
 			a, b := blocks[i], blocks[i+1]
-			gap := b.Start.Sub(a.End)
-			if gap > maxGap {
+			if b.Start.Sub(a.End) > maxGap {
 				continue
 			}
-			// Beregn ekstra pris ved at lade sammenhængende hen over hullet (flytter slut-tidspunktet frem)
-			gapHours := gap.Hours()
-			gapKwh := gapHours * powerKw
-			gapAvg := avgPriceBetween(eligible, a.End, b.Start)
-			tailAvg := avgPriceBetween(eligible, b.End.Add(-gap), b.End)
-			extraKr := math.Max(0, (gapAvg-tailAvg)*gapKwh)
-			if extraKr <= maxExtraKr {
-				combKwh := round2(a.Kwh + b.Kwh)
-				combEnd := a.Start.Add(time.Duration((combKwh / powerKw) * float64(time.Hour)))
-				combCost := round2(a.Cost + b.Cost + extraKr)
-				blocks[i] = domain.PlanBlock{
-					Start: a.Start, End: combEnd, Kwh: combKwh, Cost: combCost,
-					Kw: round1(powerKw), Amps: amps,
-				}
-				blocks = append(blocks[:i+1], blocks[i+2:]...)
-				mergedAny = true
-				break
+			kwh := round2(a.Kwh + b.Kwh)
+			cost, ok := costFrom(eligible, a.Start, kwh, powerKw)
+			if !ok || cost-(a.Cost+b.Cost) > maxExtraKr {
+				continue
 			}
-		}
-		if !mergedAny {
+			blocks[i] = domain.PlanBlock{
+				Start: a.Start, End: a.Start.Add(kwhDuration(kwh, powerKw)), Kwh: kwh, Cost: round2(cost),
+				Kw: round1(powerKw), Amps: amps,
+			}
+			blocks = append(blocks[:i+1], blocks[i+2:]...)
+			merged = true
 			break
 		}
 	}
 	return blocks
 }
 
-func cheapestContiguousPlanBlock(eligible []domain.PriceSlot, needSlots int, powerKw float64, amps int, totalNeedKwh float64) (domain.PlanBlock, float64, bool) {
-	if needSlots <= 0 || needSlots > len(eligible) {
-		return domain.PlanBlock{}, 0, false
-	}
-	bestIdx := -1
-	bestCost := math.MaxFloat64
-	for i := 0; i <= len(eligible)-needSlots; i++ {
-		// Kontrollér at kvartererne er sammenhængende uden huller
-		contiguous := true
-		for j := i; j < i+needSlots-1; j++ {
-			if eligible[j+1].Start.Sub(eligible[j].End) > time.Minute {
-				contiguous = false
-				break
-			}
-		}
-		if !contiguous {
-			continue
-		}
-		rem := totalNeedKwh
-		cost := 0.0
-		for j := i; j < i+needSlots && rem > 0.01; j++ {
-			sk := math.Min(rem, powerKw*0.25)
-			cost += sk * eligible[j].Price
-			rem -= sk
-		}
+func cheapestContiguousPlanBlock(eligible []domain.PriceSlot, powerKw float64, amps int, totalNeedKwh float64) (domain.PlanBlock, float64, bool) {
+	best, bestCost := -1, math.MaxFloat64
+	for i := range eligible {
+		cost, ok := costFrom(eligible[i:], eligible[i].Start, totalNeedKwh, powerKw)
 		// Ved ens pris foretrækkes senere start (varmt batteri før afgang)
-		if cost < bestCost-1e-4 || (math.Abs(cost-bestCost) <= 1e-4 && i > bestIdx) {
-			bestCost = cost
-			bestIdx = i
+		if ok && cost <= bestCost+1e-4 {
+			best, bestCost = i, math.Min(cost, bestCost)
 		}
 	}
-	if bestIdx < 0 {
+	if best < 0 {
 		return domain.PlanBlock{}, 0, false
 	}
-	start := eligible[bestIdx].Start
-	end := start.Add(time.Duration((totalNeedKwh / powerKw) * float64(time.Hour)))
-	blk := domain.PlanBlock{
-		Start: start, End: end, Kwh: round2(totalNeedKwh), Cost: round2(bestCost),
+	start := eligible[best].Start
+	return domain.PlanBlock{
+		Start: start, End: start.Add(kwhDuration(totalNeedKwh, powerKw)), Kwh: round2(totalNeedKwh), Cost: round2(bestCost),
 		Kw: round1(powerKw), Amps: amps,
-	}
-	return blk, bestCost, true
+	}, bestCost, true
 }
 
 // CheapestContiguousWindow finder det absolut billigste SAMMENHÆNGENDE vindue (fx 3 timer = 12 kvarterer).
@@ -633,20 +635,6 @@ func currentPrice(slots []domain.PriceSlot, now time.Time) float64 {
 		return slots[0].Price
 	}
 	return 1.50
-}
-
-func avgPriceBetween(slots []domain.PriceSlot, start, end time.Time) float64 {
-	sum, n := 0.0, 0
-	for _, s := range slots {
-		if s.End.After(start) && s.Start.Before(end) {
-			sum += s.Price
-			n++
-		}
-	}
-	if n == 0 {
-		return 1.5
-	}
-	return sum / float64(n)
 }
 
 func formatDK(v float64) string {

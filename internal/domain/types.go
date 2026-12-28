@@ -189,6 +189,7 @@ type VehicleDetails struct {
 	ChargerPhases     *int     `json:"charger_phases,omitempty"`
 	ChargeRateKmh     *float64 `json:"charge_rate_kmh,omitempty"`
 	MinutesToFull     *int     `json:"minutes_to_full,omitempty"`
+	ChargingState     string   `json:"charging_state,omitempty"` // Bilens egen melding: Charging, Complete, Stopped ...
 	ChargeEnergyAdded *float64 `json:"charge_energy_added,omitempty"`
 	ValetMode         bool     `json:"valet_mode,omitempty"`
 	SpeedLimitActive  bool     `json:"speed_limit_active,omitempty"`
@@ -352,25 +353,25 @@ type EventLogEntry struct {
 
 // ActivityView er server-beregnet status til alle klienter (Web, iOS, HA) — nul duplikering!
 type ActivityView struct {
-	Code       string `json:"code"`       // driving | charging | waiting_cheap | finished | plugged_idle | parked_home | parked_away | sleeping | offline
-	Label      string `json:"label"`      // Fuld dansk tekst, fx "Venter · kl. 03:00"
+	Code       string `json:"code"`  // driving | charging | waiting_cheap | finished | plugged_idle | parked_home | parked_away | sleeping | offline
+	Label      string `json:"label"` // Fuld dansk tekst, fx "Venter · kl. 03:00"
 	ShortLabel string `json:"short_label"`
-	Tone       string `json:"tone"`       // emerald | cyan | amber | danger | muted
+	Tone       string `json:"tone"` // emerald | cyan | amber | danger | muted
 }
 
 // ChartPoint er ét server-beregnet grafpunkt (pris + farve + planlagt + Tryg/Billigst + SoC-kurve).
 type ChartPoint struct {
-	Start      time.Time `json:"start"`
-	End        time.Time `json:"end"`
-	Label      string    `json:"label"`
-	Price      float64   `json:"price"`
-	Tier       string    `json:"tier"` // "cheap" | "mid" | "expensive"
-	Estimated  bool      `json:"estimated"`
-	IsPlanned  bool      `json:"is_planned"`
-	IsThrottled bool     `json:"is_throttled"`
-	IsCheapest bool      `json:"is_cheapest"`
-	IsSafe     bool      `json:"is_safe"`
-	ProjectedSoc float64 `json:"projected_soc"`
+	Start        time.Time `json:"start"`
+	End          time.Time `json:"end"`
+	Label        string    `json:"label"`
+	Price        float64   `json:"price"`
+	Tier         string    `json:"tier"` // "cheap" | "mid" | "expensive"
+	Estimated    bool      `json:"estimated"`
+	IsPlanned    bool      `json:"is_planned"`
+	IsThrottled  bool      `json:"is_throttled"`
+	IsCheapest   bool      `json:"is_cheapest"`
+	IsSafe       bool      `json:"is_safe"`
+	ProjectedSoc float64   `json:"projected_soc"`
 }
 
 // ChargeReport er "Bilen er færdig"-kvitteringen for seneste ladning.
@@ -438,23 +439,23 @@ type ClimatePlan struct {
 
 // VehicleView samler bil + telemetri + plan + server-beregnet aktivitet + graf i én skarp kontrakt.
 type VehicleView struct {
-	Vehicle           Vehicle              `json:"vehicle"`
-	Telemetry         *VehicleTelemetry    `json:"telemetry,omitempty"`
-	ClimatePlan       *ClimatePlan         `json:"climate_plan,omitempty"`
-	ActiveTripRoute   [][]float64          `json:"active_trip_route,omitempty"` // [lat, lon] for den igangværende tur
-	Activity          ActivityView         `json:"activity"`
-	EffectiveTarget   float64              `json:"effective_target_soc"`
-	Deadline          string               `json:"deadline,omitempty"`
-	ChargeNow         bool                 `json:"charge_now"`
-	PlanPowerKw       float64              `json:"plan_power_kw"`
-	PlanPowerLearned  bool                 `json:"plan_power_learned"`
-	PlannedKwh        float64              `json:"planned_kwh"`
-	PlannedCost       float64              `json:"planned_cost"`
-	Blocks            []PlanBlock          `json:"blocks"`
-	ShadowDecision    string               `json:"shadow_decision,omitempty"`
-	ChargeReport      *ChargeReport        `json:"charge_report,omitempty"`
-	Assistant         *AssistantSuggestion `json:"assistant,omitempty"`
-	Chart             []ChartPoint         `json:"chart"`
+	Vehicle          Vehicle              `json:"vehicle"`
+	Telemetry        *VehicleTelemetry    `json:"telemetry,omitempty"`
+	ClimatePlan      *ClimatePlan         `json:"climate_plan,omitempty"`
+	ActiveTripRoute  [][]float64          `json:"active_trip_route,omitempty"` // [lat, lon] for den igangværende tur
+	Activity         ActivityView         `json:"activity"`
+	EffectiveTarget  float64              `json:"effective_target_soc"`
+	Deadline         string               `json:"deadline,omitempty"`
+	ChargeNow        bool                 `json:"charge_now"`
+	PlanPowerKw      float64              `json:"plan_power_kw"`
+	PlanPowerLearned bool                 `json:"plan_power_learned"`
+	PlannedKwh       float64              `json:"planned_kwh"`
+	PlannedCost      float64              `json:"planned_cost"`
+	Blocks           []PlanBlock          `json:"blocks"`
+	ShadowDecision   string               `json:"shadow_decision,omitempty"`
+	ChargeReport     *ChargeReport        `json:"charge_report,omitempty"`
+	Assistant        *AssistantSuggestion `json:"assistant,omitempty"`
+	Chart            []ChartPoint         `json:"chart"`
 }
 
 // ChargerView er live status for en ladeboks.
@@ -469,14 +470,14 @@ type ChargerView struct {
 
 // SiteSummary er live hus-/net-/sol-overblik.
 type SiteSummary struct {
-	Online         bool    `json:"online"`
-	HasSolar       bool    `json:"has_solar"`
-	HasBattery     bool    `json:"has_battery"`
-	GridW          float64 `json:"grid_w"`
-	PVW            float64 `json:"pv_w"`
-	HouseW         float64 `json:"house_w"`
-	ChargerTotalW  float64 `json:"charger_total_w"`
-	SurplusW       float64 `json:"surplus_w"`
+	Online        bool    `json:"online"`
+	HasSolar      bool    `json:"has_solar"`
+	HasBattery    bool    `json:"has_battery"`
+	GridW         float64 `json:"grid_w"`
+	PVW           float64 `json:"pv_w"`
+	HouseW        float64 `json:"house_w"`
+	ChargerTotalW float64 `json:"charger_total_w"`
+	SurplusW      float64 `json:"surplus_w"`
 }
 
 // GuestChargeState beskriver en aktiv gæsteladning på en ladeboks (separat fra ejerens biler og regnskab).
@@ -500,23 +501,23 @@ type GuestChargeState struct {
 
 // DashboardState er den komplette, versionsstyrede v2 API-kontrakt (/api/v2/state).
 type DashboardState struct {
-	Version        string         `json:"version"`
-	UpdatedAt      string         `json:"updated_at"`
-	DryRun         bool           `json:"dry_run"`
-	Currency       string         `json:"currency"`
-	PriceSource    string         `json:"price_source"`
-	PriceNow       *float64       `json:"price_now"`
-	PriceMin24h    *float64       `json:"price_min_24h"`
-	PriceMax24h    *float64       `json:"price_max_24h"`
-	PriceAvg24h    *float64       `json:"price_avg_24h"`
-	HAConnected    bool           `json:"ha_connected"`
-	OCPPPort       int            `json:"ocpp_port"`
-	OCPPConnected  []string       `json:"ocpp_connected"`
-	Site           SiteSummary       `json:"site"`
-	Guest          *GuestChargeState `json:"guest,omitempty"`
-	Vehicles       []VehicleView  `json:"vehicles"`
-	Chargers       []ChargerView  `json:"chargers"`
-	Checks         []CheckFinding `json:"checks"`
+	Version       string            `json:"version"`
+	UpdatedAt     string            `json:"updated_at"`
+	DryRun        bool              `json:"dry_run"`
+	Currency      string            `json:"currency"`
+	PriceSource   string            `json:"price_source"`
+	PriceNow      *float64          `json:"price_now"`
+	PriceMin24h   *float64          `json:"price_min_24h"`
+	PriceMax24h   *float64          `json:"price_max_24h"`
+	PriceAvg24h   *float64          `json:"price_avg_24h"`
+	HAConnected   bool              `json:"ha_connected"`
+	OCPPPort      int               `json:"ocpp_port"`
+	OCPPConnected []string          `json:"ocpp_connected"`
+	Site          SiteSummary       `json:"site"`
+	Guest         *GuestChargeState `json:"guest,omitempty"`
+	Vehicles      []VehicleView     `json:"vehicles"`
+	Chargers      []ChargerView     `json:"chargers"`
+	Checks        []CheckFinding    `json:"checks"`
 }
 
 // MonthSummary bruges i Regnskab-oversigten.
