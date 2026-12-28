@@ -959,7 +959,7 @@ func xmlTariffFallback(n *xmlNode) *float64 {
 
 // StationsAround returnerer offentlige ladestandere (AFIR + Tesla Superchargers + evt. OSM fallback)
 // omkring (lat, lon). Hvis brugeren søger på et bynavn i q, geocodes byen automatisk og kortet centreres.
-func (m *AfirMapService) StationsAround(ctx context.Context, lat, lon, radiusKm float64, fastOnly bool, search string, limit int) map[string]any {
+func (m *AfirMapService) StationsAround(ctx context.Context, lat, lon, radiusKm float64, fastOnly bool, search string, limit int, flt stationFilter) map[string]any {
 	m.ensureLoaded()
 	m.TriggerRefresh(false)
 
@@ -982,9 +982,13 @@ func (m *AfirMapService) StationsAround(ctx context.Context, lat, lon, radiusKm 
 	// Hvis der er skrevet en søgning (fx et bynavn som "Aarhus" eller "Randers"), tjek først om vi har lokale træffere;
 	// hvis ikke, prøv hurtig Nominatim by-opslag så kortet flytter sig til byen og viser alle ladere dér!
 	effectiveSearch := qLower
+	when := copenhagenNow()
+	collect := func() []map[string]any {
+		return flt.apply(m.collectStations(centerLat, centerLon, radiusKm, fastOnly, effectiveSearch, when))
+	}
+	found := collect()
 	if qLower != "" {
-		localHits := m.countMatches(centerLat, centerLon, radiusKm, fastOnly, qLower)
-		if localHits == 0 {
+		if len(found) == 0 {
 			if gp := m.geocodePlace(ctx, q); gp.ok {
 				centerLat = gp.lat
 				centerLon = gp.lon
@@ -994,15 +998,13 @@ func (m *AfirMapService) StationsAround(ctx context.Context, lat, lon, radiusKm 
 				// Søg i hele landet på operatør-/stationsnavn (fx "Ionity" eller "Supercharger")
 				radiusKm = 350
 			}
+			found = collect()
 		}
 	}
 
-	when := copenhagenNow()
-	found := m.collectStations(centerLat, centerLon, radiusKm, fastOnly, effectiveSearch, when)
-
 	// Hvis området (fx i udlandet eller før første AFIR-download) har 0 stationer, supplér fra OpenStreetMap Overpass
-	if len(found) == 0 && effectiveSearch == "" {
-		found = m.fetchOverpassFallback(ctx, centerLat, centerLon, math.Min(radiusKm, 20), fastOnly)
+	if len(found) == 0 && effectiveSearch == "" && flt.Kind != "supercharger" {
+		found = flt.apply(m.fetchOverpassFallback(ctx, centerLat, centerLon, math.Min(radiusKm, 20), fastOnly))
 	}
 
 	totalInRadius := len(found)
@@ -1029,42 +1031,32 @@ type scoredStation struct {
 	data   map[string]any
 }
 
-func (m *AfirMapService) countMatches(lat, lon, radiusKm float64, fastOnly bool, qLower string) int {
-	maxM := radiusKm * 1000.0
-	dLat := maxM / 111000.0
-	dLon := maxM / (111000.0 * math.Max(0.2, math.Cos(lat*math.Pi/180.0)))
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	cnt := 0
-	for _, sc := range m.superchargers {
-		if math.Abs(sc.Lat-lat) > dLat || math.Abs(sc.Lon-lon) > dLon {
+// stationFilter afgrænser hvilke ladestandere kortet viser.
+type stationFilter struct {
+	Kind  string  // "" = alle, "supercharger" = kun Tesla, "other" = alt andet end Tesla
+	MinKw float64 // 0 = ingen nedre grænse
+}
+
+func isTeslaStation(st map[string]any) bool {
+	return asString(st["kind"]) == "supercharger" ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(asString(st["operator"]))), "tesla")
+}
+
+func (f stationFilter) apply(in []map[string]any) []map[string]any {
+	if f.Kind == "" && f.MinKw <= 0 {
+		return in
+	}
+	out := make([]map[string]any, 0, len(in))
+	for _, st := range in {
+		if f.Kind != "" && isTeslaStation(st) != (f.Kind == "supercharger") {
 			continue
 		}
-		name := "tesla supercharger " + strings.ToLower(sc.Name)
-		if strings.Contains(name, qLower) && haversineM(lat, lon, sc.Lat, sc.Lon) <= maxM {
-			cnt++
-		}
-	}
-	for _, f := range m.feeds {
-		if f == nil {
+		if f.MinKw > 0 && anyToFloat(st["max_kw"]) < f.MinKw {
 			continue
 		}
-		for _, s := range f.Sites {
-			if math.Abs(s.Lat-lat) > dLat || math.Abs(s.Lon-lon) > dLon {
-				continue
-			}
-			if !strings.Contains(strings.ToLower(s.Name), qLower) && !strings.Contains(strings.ToLower(s.Operator), qLower) {
-				continue
-			}
-			if fastOnly && maxGroupKw(s.Groups) <= acMaxKw {
-				continue
-			}
-			if haversineM(lat, lon, s.Lat, s.Lon) <= maxM {
-				cnt++
-			}
-		}
+		out = append(out, st)
 	}
-	return cnt
+	return out
 }
 
 func (m *AfirMapService) collectStations(lat, lon, radiusKm float64, fastOnly bool, qLower string, when time.Time) []map[string]any {
@@ -1566,7 +1558,12 @@ func (s *Server) handleMapChargers(w http.ResponseWriter, r *http.Request, _ *do
 	if limit <= 0 {
 		limit = 180
 	}
-	res := s.afirMap.StationsAround(r.Context(), lat, lon, radiusKm, fastOnly, search, limit)
+	flt := stationFilter{MinKw: parseFloatQuery(q.Get("min_kw"), 0)}
+	switch kind := strings.ToLower(q.Get("kind")); kind {
+	case "supercharger", "other":
+		flt.Kind = kind
+	}
+	res := s.afirMap.StationsAround(r.Context(), lat, lon, radiusKm, fastOnly, search, limit, flt)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -1610,7 +1607,7 @@ func (s *Server) handleMapTrips(w http.ResponseWriter, r *http.Request, _ *domai
 			"inside_temp_c":     inside,
 			"outside_temp_c":    outside,
 			"last_api_sync":     v.LastAPISync,
-			"active_trip_route": [][]float64{},
+			"active_trip_route": routeOrEmpty(vv.ActiveTripRoute),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

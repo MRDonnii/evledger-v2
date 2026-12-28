@@ -237,7 +237,7 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"supports_commands":    v.SupportsCommands,
 			"telemetry":            vv.Telemetry,
 			"climate_plan":         vv.ClimatePlan,
-			"active_trip_route":    [][]float64{},
+			"active_trip_route":    routeOrEmpty(vv.ActiveTripRoute),
 			"deadline":             vv.Deadline,
 			"one_time_active":      v.OneTimeDeadline != "",
 			"one_time_deadline":    v.OneTimeDeadline,
@@ -651,4 +651,12 @@ func (s *Server) handleUpdateClimatePlan(w http.ResponseWriter, r *http.Request,
 		"ok":           true,
 		"climate_plan": cp,
 	})
+}
+
+// routeOrEmpty sikrer at klienterne altid får en liste ([]) og aldrig null.
+func routeOrEmpty(route [][]float64) [][]float64 {
+	if route == nil {
+		return [][]float64{}
+	}
+	return route
 }

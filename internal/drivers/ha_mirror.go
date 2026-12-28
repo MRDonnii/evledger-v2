@@ -58,6 +58,7 @@ type V1MirrorVehicle struct {
 		SpeedKmh       *float64 `json:"speed_kmh"`
 		Latitude       *float64 `json:"latitude"`
 		Longitude      *float64 `json:"longitude"`
+		Heading        *float64 `json:"heading"`
 		ChargeLimitSoc *float64 `json:"charge_limit_soc"`
 		ChargerPowerKw *float64 `json:"charger_power_kw"`
 		IsHome         *bool    `json:"is_home"`

@@ -16,7 +16,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.21"
+const AppVersion = "2.0.0-beta.22"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -99,22 +99,42 @@ func (e *Engine) Start(ctx context.Context) {
 		}
 	}()
 
-	// 2. Realtids-tick (hvert 10. sekund + øjeblikkeligt ved brugerhandling)
+	// 2. Realtids-tick (hvert 10. sekund, hvert 5. når en bil kører, + øjeblikkeligt ved brugerhandling)
 	go func() {
-		e.Tick(ctx)
-		t := time.NewTicker(10 * time.Second)
-		defer t.Stop()
 		for {
+			started := time.Now()
+			e.Tick(ctx)
+			wait := tickInterval(e.State(), time.Now()) - time.Since(started)
+			t := time.NewTimer(max(wait, 500*time.Millisecond))
 			select {
 			case <-ctx.Done():
+				t.Stop()
 				return
 			case <-t.C:
-				e.Tick(ctx)
 			case <-e.tickCh:
-				e.Tick(ctx)
+				t.Stop()
 			}
 		}
 	}()
+}
+
+const (
+	idleTickInterval    = 10 * time.Second
+	drivingTickInterval = 5 * time.Second
+)
+
+// tickInterval vælger hurtigt tempo når mindst én bil kører. Kun friske målinger tæller,
+// så en gammel "D"-status ikke holder serveren i højt tempo.
+func tickInterval(st domain.DashboardState, now time.Time) time.Duration {
+	for _, vv := range st.Vehicles {
+		if !vv.Telemetry.IsDriving() {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, vv.Telemetry.UpdatedAt); err == nil && now.Sub(at) < 2*time.Minute {
+			return drivingTickInterval
+		}
+	}
+	return idleTickInterval
 }
 
 func (e *Engine) TriggerTick() {
@@ -626,6 +646,7 @@ func (e *Engine) Tick(ctx context.Context) {
 			Vehicle:          v,
 			Telemetry:        tel,
 			ClimatePlan:      climatePlan,
+			ActiveTripRoute:  e.sessions.ObserveRoute(now, v.ID, tel),
 			Activity:         activity,
 			EffectiveTarget:  effTarget,
 			Deadline:         deadline.Format(time.RFC3339),
@@ -873,6 +894,9 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 						if tel.Longitude == nil {
 							tel.Longitude = prev.Longitude
 						}
+						if tel.Heading == nil {
+							tel.Heading = prev.Heading
+						}
 						if tel.IsHome == nil {
 							tel.IsHome = prev.IsHome
 						}
@@ -992,6 +1016,7 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 				SpeedKmh:       mv.Telemetry.SpeedKmh,
 				Latitude:       mv.Telemetry.Latitude,
 				Longitude:      mv.Telemetry.Longitude,
+				Heading:        mv.Telemetry.Heading,
 				ChargeLimitSoc: mv.Telemetry.ChargeLimitSoc,
 				ChargerPowerKw: mv.Telemetry.ChargerPowerKw,
 				IsHome:         mv.Telemetry.IsHome,

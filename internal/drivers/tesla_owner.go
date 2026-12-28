@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -99,13 +100,26 @@ func (t *TeslaOwnerClient) PollFast(d time.Duration) {
 	t.mu.Unlock()
 }
 
+const (
+	parkedPollTTL  = 5 * time.Minute // Parkeret eller sovende bil: hold igen, så den kan falde i søvn
+	drivingPollTTL = 5 * time.Second // Bilen kører: live GPS, fart og retning
+	pollSlack      = 500 * time.Millisecond
+
+	// Mister bilen kortvarigt mobilforbindelsen under kørsel (tunnel, dødt område), holdes seneste måling så længe.
+	drivingGrace = 2 * time.Minute
+)
+
+// drivingLocked er sand når seneste måling viser en vågen bil i bevægelse, og målingen er frisk nok til at stole på.
+func (t *TeslaOwnerClient) drivingLocked() bool {
+	return t.cached != nil && t.cached.Awake && t.cached.Telemetry.IsDriving() &&
+		time.Since(t.cached.ReadAt) < drivingGrace
+}
+
 func (t *TeslaOwnerClient) ttlLocked() time.Duration {
-	normal := 5 * time.Minute
-	if t.cached != nil && t.cached.Awake {
-		sh := strings.ToUpper(t.cached.Telemetry.ShiftState)
-		if sh == "D" || sh == "R" || sh == "N" {
-			normal = 30 * time.Second
-		}
+	normal := parkedPollTTL
+	// Også en forældet kørselsmåling skal tjekkes hurtigt, ellers står bilen som kørende i minutter efter turen.
+	if t.cached != nil && t.cached.Telemetry.IsDriving() {
+		normal = drivingPollTTL
 	}
 	if time.Now().Before(t.fastPollUntil) && normal > 60*time.Second {
 		return 60 * time.Second
@@ -218,7 +232,7 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 		return nil
 	}
 	t.mu.Lock()
-	if !force && t.cached != nil && time.Since(t.lastPoll) < t.ttlLocked() {
+	if !force && t.cached != nil && time.Since(t.lastPoll) < t.ttlLocked()-pollSlack {
 		cp := *t.cached
 		t.mu.Unlock()
 		return &cp
@@ -238,10 +252,15 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 	vid := cfgString(t.cfg, "vehicle_id")
 	vin := cfgString(t.cfg, "vin")
 	nameHint := strings.ToLower(cfgString(t.cfg, "display_name"))
+	// Kører bilen allerede, ved vi den er vågen: spar opslaget i /products og halvér antallet af kald.
+	skipLookup := !force && vid != "" && t.drivingLocked()
 	t.mu.Unlock()
 
 	if err != nil {
 		return t.noteFailure(err)
+	}
+	if skipLookup {
+		return t.fetchVehicleData(ctx, tok, vid, homeLat, homeLon)
 	}
 
 	tok, rows, err := t.fetchProducts(ctx, tok)
@@ -292,9 +311,14 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 	// Søvn-sikker tjek: hvis bilen sover, rør IKKE vehicle_data!
 	stateStr, _ := match["state"].(string)
 	if strings.ToLower(stateStr) != "online" {
-		return t.asleepSnapshot()
+		return t.offlineSnapshot()
 	}
+	return t.fetchVehicleData(ctx, tok, vid, homeLat, homeLon)
+}
 
+// fetchVehicleData må kun kaldes når bilen er vågen. Kaldet vækker den ikke (svarer 408 hvis den sover).
+func (t *TeslaOwnerClient) fetchVehicleData(ctx context.Context, tok, vid string, homeLat, homeLon float64) *VehiclePollResult {
+	started := time.Now()
 	endpoints := url.QueryEscape("charge_state;vehicle_state;climate_state;drive_state;location_data")
 	u := fmt.Sprintf("%s/api/1/vehicles/%s/vehicle_data?endpoints=%s", teslaOwnerBaseURL, vid, endpoints)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -310,7 +334,7 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusRequestTimeout {
-		return t.asleepSnapshot()
+		return t.offlineSnapshot()
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return t.noteFailure(fmt.Errorf("Tesla vehicle_data HTTP %d", resp.StatusCode))
@@ -403,6 +427,7 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 				Longitude       *float64 `json:"longitude"`
 				NativeLatitude  *float64 `json:"native_latitude"`
 				NativeLongitude *float64 `json:"native_longitude"`
+				Heading         *float64 `json:"heading"`
 			} `json:"drive_state"`
 		} `json:"response"`
 	}
@@ -470,7 +495,8 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 		}
 	}
 	if lat != nil && lon != nil && (isHome == nil || !*isHome) {
-		locName = t.reverseGeocodeShort(ctx, *lat, *lon)
+		moving := (&domain.VehicleTelemetry{Awake: true, ShiftState: shift, SpeedKmh: speedKmh}).IsDriving()
+		locName = t.reverseGeocodeShort(ctx, *lat, *lon, moving)
 	}
 
 	var chargeRateKmh *float64
@@ -569,6 +595,7 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 		SpeedKmh:       speedKmh,
 		Latitude:       lat,
 		Longitude:      lon,
+		Heading:        ds.Heading,
 		ChargeLimitSoc: cs.ChargeLimitSoc,
 		ChargerPowerKw: cs.ChargerPower,
 		IsHome:         isHome,
@@ -590,12 +617,26 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 
 	t.mu.Lock()
 	t.cached = res
-	t.lastPoll = time.Now()
+	t.lastPoll = started // Regnes fra kaldets start, så svartiden ikke lægges oven i 5-sekunders takten
 	t.failCount = 0
 	t.backoffUntil = time.Time{}
 	t.lastError = ""
 	t.mu.Unlock()
 	return res
+}
+
+// offlineSnapshot bruges når Tesla ikke kan nå bilen. Kørte den for et øjeblik siden, er det et dødt område
+// og ikke søvn, så seneste måling beholdes lidt endnu i stedet for at afslutte turen.
+func (t *TeslaOwnerClient) offlineSnapshot() *VehiclePollResult {
+	t.mu.Lock()
+	if t.drivingLocked() {
+		t.lastPoll = time.Now()
+		cp := *t.cached
+		t.mu.Unlock()
+		return &cp
+	}
+	t.mu.Unlock()
+	return t.asleepSnapshot()
 }
 
 func (t *TeslaOwnerClient) asleepSnapshot() *VehiclePollResult {
@@ -655,6 +696,11 @@ func (t *TeslaOwnerClient) noteFailure(err error) *VehiclePollResult {
 		exp = 4
 	}
 	wait := math.Min(900.0, 60.0*math.Pow(2, float64(exp)))
+	// Et enkelt netværksudfald under kørsel må ikke fryse kortet i et helt minut. HTTP-fejl (fx 429) holder fuld pause.
+	var netErr *url.Error
+	if errors.As(err, &netErr) && t.drivingLocked() {
+		wait = 10
+	}
 	t.backoffUntil = time.Now().Add(time.Duration(wait) * time.Second)
 	t.lastError = err.Error()
 	return &VehiclePollResult{Online: false, Error: t.lastError}
@@ -716,8 +762,14 @@ func formatShortDanishAddress(addr nominatimAddress) string {
 	return city
 }
 
-func (t *TeslaOwnerClient) reverseGeocodeShort(ctx context.Context, lat, lon float64) string {
+// reverseGeocodeShort slår bilens adresse op. Under kørsel spørges højst hvert 30. sekund for at skåne Nominatim.
+func (t *TeslaOwnerClient) reverseGeocodeShort(ctx context.Context, lat, lon float64, moving bool) string {
 	t.mu.Lock()
+	if moving && !t.lastGeoAt.IsZero() && time.Since(t.lastGeoAt) < 30*time.Second {
+		name := t.lastGeoName
+		t.mu.Unlock()
+		return name
+	}
 	sameSpot := !t.lastGeoAt.IsZero() && haversineMeters(lat, lon, t.lastGeoLat, t.lastGeoLon) <= 60.0
 	if sameSpot && t.lastGeoName != "" {
 		name := t.lastGeoName

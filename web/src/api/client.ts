@@ -203,6 +203,8 @@ export interface VehicleTelemetry {
   speed_kmh?: number | null;
   latitude?: number | null;
   longitude?: number | null;
+  /** Kørselsretning i grader (0 = nord, 90 = øst) */
+  heading?: number | null;
   charge_limit_soc?: number | null;
   charger_power_kw?: number | null;
   is_home?: boolean | null;
@@ -293,6 +295,8 @@ export interface VehicleView {
   vehicle: Vehicle;
   telemetry?: VehicleTelemetry | null;
   climate_plan?: ClimatePlan | null;
+  /** [lat, lon]-spor for den igangværende tur */
+  active_trip_route?: [number, number][];
   activity: ActivityView;
   effective_target_soc: number;
   deadline?: string;
@@ -646,12 +650,21 @@ export const api = {
   backupList: () => req<BackupFile[]>("/api/v2/backup/list"),
   backupNow: () => req<{ ok: boolean; file: string }>("/api/v2/backup/now", { method: "POST" }),
 
-  mapChargers: (params: { lat: number; lon: number; radius_km?: number; fast_only?: boolean; q?: string; limit?: number }) => {
+  mapChargers: (params: {
+    lat: number;
+    lon: number;
+    radius_km?: number;
+    kind?: "all" | "supercharger" | "other";
+    min_kw?: number;
+    q?: string;
+    limit?: number;
+  }) => {
     const sp = new URLSearchParams({
       lat: params.lat.toFixed(5),
       lon: params.lon.toFixed(5),
       radius_km: String(params.radius_km ?? 25),
-      fast_only: params.fast_only ? "true" : "false",
+      kind: params.kind ?? "all",
+      min_kw: String(params.min_kw ?? 0),
       q: params.q ?? "",
       limit: String(params.limit ?? 180),
     });

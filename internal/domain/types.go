@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ChargeMode er bilens aktive ladetilstand.
 type ChargeMode string
@@ -215,12 +218,25 @@ type VehicleTelemetry struct {
 	SpeedKmh       *float64        `json:"speed_kmh,omitempty"`
 	Latitude       *float64        `json:"latitude,omitempty"`
 	Longitude      *float64        `json:"longitude,omitempty"`
+	Heading        *float64        `json:"heading,omitempty"` // Kørselsretning i grader (0 = nord, 90 = øst)
 	ChargeLimitSoc *float64        `json:"charge_limit_soc,omitempty"`
 	ChargerPowerKw *float64        `json:"charger_power_kw,omitempty"`
 	IsHome         *bool           `json:"is_home,omitempty"`
 	LocationName   string          `json:"location_name,omitempty"`
 	Details        *VehicleDetails `json:"details,omitempty"`
 	UpdatedAt      string          `json:"updated_at"`
+}
+
+// IsDriving er sand når en vågen bil er i gear (D/R/N) eller ruller med mindst 2 km/t.
+func (t *VehicleTelemetry) IsDriving() bool {
+	if t == nil || !t.Awake {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(t.ShiftState)) {
+	case "D", "R", "N":
+		return true
+	}
+	return t.SpeedKmh != nil && *t.SpeedKmh >= 2
 }
 
 // Charger er en ladeboks (Zaptec, go-e, OCPP, HA-bridge, Simulator).
@@ -425,6 +441,7 @@ type VehicleView struct {
 	Vehicle           Vehicle              `json:"vehicle"`
 	Telemetry         *VehicleTelemetry    `json:"telemetry,omitempty"`
 	ClimatePlan       *ClimatePlan         `json:"climate_plan,omitempty"`
+	ActiveTripRoute   [][]float64          `json:"active_trip_route,omitempty"` // [lat, lon] for den igangværende tur
 	Activity          ActivityView         `json:"activity"`
 	EffectiveTarget   float64              `json:"effective_target_soc"`
 	Deadline          string               `json:"deadline,omitempty"`

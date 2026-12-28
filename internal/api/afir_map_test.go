@@ -42,7 +42,7 @@ func TestAfirMapStationsAroundAndTariffs(t *testing.T) {
 	}
 
 	svc := newAfirMapService(dir)
-	res := svc.StationsAround(context.Background(), 55.6760, 12.5683, 25, false, "", 50)
+	res := svc.StationsAround(context.Background(), 55.6760, 12.5683, 25, false, "", 50, stationFilter{})
 	stations, ok := res["stations"].([]map[string]any)
 	if !ok || len(stations) != 4 {
 		t.Fatalf("forventede 4 ladestandere, fik %d", len(stations))
@@ -60,9 +60,26 @@ func TestAfirMapStationsAroundAndTariffs(t *testing.T) {
 	}
 
 	// Kun lynladere (>22.5 kW) skal filtrere 22 kW Type 2 fra
-	fastRes := svc.StationsAround(context.Background(), 55.6760, 12.5683, 25, true, "", 50)
+	fastRes := svc.StationsAround(context.Background(), 55.6760, 12.5683, 25, true, "", 50, stationFilter{})
 	fastStations := fastRes["stations"].([]map[string]any)
 	if len(fastStations) != 3 {
 		t.Fatalf("forventede 3 lynladere, fik %d", len(fastStations))
+	}
+
+	// Supercharger + Andre skal tilsammen give alle, og ≥100 kW skal skære langsomme ladere fra
+	for _, tc := range []struct {
+		name string
+		flt  stationFilter
+		want int
+	}{
+		{"kun supercharger", stationFilter{Kind: "supercharger"}, 1},
+		{"andre", stationFilter{Kind: "other"}, 3},
+		{"mindst 100 kW", stationFilter{MinKw: 100}, 3},
+		{"andre mindst 200 kW", stationFilter{Kind: "other", MinKw: 200}, 1},
+	} {
+		got := svc.StationsAround(context.Background(), 55.6760, 12.5683, 25, false, "", 50, tc.flt)["stations"].([]map[string]any)
+		if len(got) != tc.want {
+			t.Errorf("%s: forventede %d, fik %d", tc.name, tc.want, len(got))
+		}
 	}
 }

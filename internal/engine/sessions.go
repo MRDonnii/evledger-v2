@@ -55,12 +55,26 @@ type SessionTracker struct {
 	mu      sync.Mutex
 	charges map[string]*activeCharge
 	trips   map[string]*activeTrip
+	routes  map[string]*liveRoute
+}
+
+const (
+	liveRouteMaxPoints = 500             // Nyeste punkter bevares
+	liveRouteMinMoveM  = 15.0            // Filtrerer GPS-støj ved holdt stille
+	liveRouteEndAfter  = 2 * time.Minute // Samme grænse som når turen gemmes
+)
+
+// liveRoute er GPS-sporet for den igangværende tur. Ligger kun i hukommelsen.
+type liveRoute struct {
+	points     [][]float64
+	lastMoving time.Time
 }
 
 func NewSessionTracker() *SessionTracker {
 	return &SessionTracker{
 		charges: map[string]*activeCharge{},
 		trips:   map[string]*activeTrip{},
+		routes:  map[string]*liveRoute{},
 	}
 }
 
@@ -355,6 +369,48 @@ func (st *SessionTracker) ObserveVehicle(db *store.DB, now time.Time, v domain.V
 			delete(st.trips, v.ID)
 		}
 	}
+}
+
+// ObserveRoute samler [lat, lon]-punkter mens bilen kører og rydder sporet, når turen er slut.
+// Sporet er kun til visning, så det følger også med i prøvekørsel og uden kilometertæller.
+// Returnerer en kopi, som trygt kan sendes videre til klienterne.
+func (st *SessionTracker) ObserveRoute(now time.Time, vehicleID string, tel *domain.VehicleTelemetry) [][]float64 {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	r := st.routes[vehicleID]
+	if tel.IsDriving() {
+		if r == nil {
+			r = &liveRoute{}
+			st.routes[vehicleID] = r
+		}
+		r.lastMoving = now
+	} else if r == nil {
+		return nil
+	} else if now.Sub(r.lastMoving) >= liveRouteEndAfter {
+		delete(st.routes, vehicleID)
+		return nil
+	}
+
+	if tel != nil && tel.Latitude != nil && tel.Longitude != nil &&
+		(math.Abs(*tel.Latitude) > 0.1 || math.Abs(*tel.Longitude) > 0.1) {
+		lat, lon := *tel.Latitude, *tel.Longitude
+		n := len(r.points)
+		if n == 0 || distanceMeters(r.points[n-1][0], r.points[n-1][1], lat, lon) >= liveRouteMinMoveM {
+			r.points = append(r.points, []float64{lat, lon})
+			if len(r.points) > liveRouteMaxPoints {
+				r.points = append([][]float64(nil), r.points[len(r.points)-liveRouteMaxPoints:]...)
+			}
+		}
+	}
+	return append([][]float64(nil), r.points...)
+}
+
+func distanceMeters(lat1, lon1, lat2, lon2 float64) float64 {
+	const rad = math.Pi / 180
+	x := (lon2 - lon1) * rad * math.Cos((lat1+lat2)/2*rad)
+	y := (lat2 - lat1) * rad
+	return math.Hypot(x, y) * 6371000
 }
 
 func newShortID(prefix string) string {

@@ -313,6 +313,13 @@ ALTER TABLE vehicles ADD COLUMN notify_cheap_fill INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE vehicle_telemetry ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}';
 `,
 	},
+	{
+		version: 4,
+		name:    "vehicle_telemetry_heading",
+		sql: `
+ALTER TABLE vehicle_telemetry ADD COLUMN heading REAL;
+`,
+	},
 }
 
 func (d *DB) migrate() error {
