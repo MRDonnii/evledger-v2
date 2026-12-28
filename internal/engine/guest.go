@@ -215,6 +215,15 @@ func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*do
 		}
 	}
 
+	if !dryRun {
+		// Sidder gæstens bil stadig i, må husets egen plan ikke begynde at lade den.
+		for _, ch := range e.linkedChargers() {
+			if ch.ID == cp.ChargerID && !e.ownCarPlugged(ch.ActiveVehicleID) {
+				e.controllerFor(ch.ID).HoldForGuest()
+			}
+		}
+	}
+
 	finished := e.sessions.ForceFinalizeCharger(e.db, cp.ChargerID, time.Now())
 	if reason == "" {
 		reason = "stoppet af " + actor
@@ -225,10 +234,10 @@ func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*do
 	}
 	e.db.AppendEvent("charge", "info", cp.ChargerID, msg, reason, "ok")
 
-	if finished != nil && e.ha != nil && e.ha.Configured() {
+	if finished != nil && e.ha.Load() != nil && e.ha.Load().Configured() {
 		settings, _ := e.db.GetSettings()
 		if targets := settings["notify_targets"]; targets != "" {
-			go e.ha.Notify(context.Background(), targets, "Gæsteladning afsluttet",
+			go e.ha.Load().Notify(context.Background(), targets, "Gæsteladning afsluttet",
 				fmt.Sprintf("%s · %.1f kWh · %.2f %s", cp.GuestName, finished.Kwh, finished.Cost, finished.Currency))
 		}
 	}

@@ -292,6 +292,47 @@ func eligibleSlots(in PlanInput) []domain.PriceSlot {
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
+	if in.Mode == domain.ModePriceCap {
+		return longStretches(out)
+	}
+	return out
+}
+
+// HasPrices er sand, når der er mindst én kendt pris mellem nu og afgang.
+func HasPrices(in PlanInput) bool {
+	for _, s := range in.PriceSlots {
+		if s.End.After(in.Now) && s.Start.Before(in.Deadline) {
+			return true
+		}
+	}
+	return false
+}
+
+// longStretches holder prisloftet fra at starte og stoppe bilen hvert kvarter, når prisen svinger lige om loftet.
+// Kun sammenhængende stykker på mindst en time bruges, og højst de tre længste. Findes der ingen så lange, bruges de længste.
+func longStretches(slots []domain.PriceSlot) []domain.PriceSlot {
+	type stretch struct{ from, to int }
+	var all []stretch
+	for i := range slots {
+		if n := len(all); n > 0 && slots[i].Start.Sub(slots[i-1].End) <= time.Minute {
+			all[n-1].to = i + 1
+		} else {
+			all = append(all, stretch{i, i + 1})
+		}
+	}
+	length := func(s stretch) time.Duration { return slots[s.to-1].End.Sub(slots[s.from].Start) }
+	sort.SliceStable(all, func(i, j int) bool { return length(all[i]) > length(all[j]) })
+	if len(all) > MaxCapRuns {
+		all = all[:MaxCapRuns]
+	}
+	for len(all) > 1 && length(all[len(all)-1]) < 45*time.Minute {
+		all = all[:len(all)-1]
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].from < all[j].from })
+	var out []domain.PriceSlot
+	for _, s := range all {
+		out = append(out, slots[s.from:s.to]...)
+	}
 	return out
 }
 

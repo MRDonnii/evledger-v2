@@ -14,6 +14,8 @@ const (
 	RunPastDeadline = time.Hour
 	// TopUpBelow: er målet nået, begynder en ny ladning først, når bilen er faldet så mange procent under det.
 	TopUpBelow = 3.0
+	// MaxCapRuns: med prisloft begyndes højst så mange perioder før samme afgang, også når prisen svinger om loftet.
+	MaxCapRuns = 3
 )
 
 // PlanMemory er den plan, der er valgt for en bil. Den holdes fast, så bilen ikke startes og stoppes,
@@ -28,6 +30,7 @@ type PlanMemory struct {
 	RunEnd    time.Time          `json:"run_end"`
 	RunCap    time.Time          `json:"run_cap"`
 	Done      bool               `json:"done"`
+	Runs      int                `json:"runs"` // Antal perioder begyndt før samme afgang
 }
 
 // HoldInput er det, der skal til for at holde fast i en plan.
@@ -62,6 +65,10 @@ func HoldPlan(prev *PlanMemory, in HoldInput) (PlanResult, *PlanMemory, string) 
 	}
 	if prev != nil && prev.Mode != p.Mode {
 		prev = nil
+	}
+	runs := 0
+	if prev != nil && prev.Deadline.Equal(p.Deadline) {
+		runs = prev.Runs
 	}
 	if prev != nil && prev.Done {
 		if p.TargetSoc <= prev.TargetSoc+0.5 && p.Soc >= p.TargetSoc-TopUpBelow {
@@ -103,10 +110,14 @@ func HoldPlan(prev *PlanMemory, in HoldInput) (PlanResult, *PlanMemory, string) 
 		why = "new"
 	}
 
-	if len(fresh.Blocks) == 0 {
-		return fresh, nil, ifNot(why, "new")
+	mem := &PlanMemory{Mode: p.Mode, TargetSoc: p.TargetSoc, Deadline: p.Deadline, Blocks: fresh.Blocks, Runs: runs}
+	if p.Mode == domain.ModePriceCap && runs >= MaxCapRuns {
+		mem.Blocks = nil
+		return empty, mem, ifNot(ifNot(why, "new"), "switched")
 	}
-	mem := &PlanMemory{Mode: p.Mode, TargetSoc: p.TargetSoc, Deadline: p.Deadline, Blocks: fresh.Blocks}
+	if len(fresh.Blocks) == 0 {
+		return fresh, mem, ifNot(ifNot(why, "new"), "switched")
+	}
 	if fresh.ChargeNow {
 		res, run := startRun(mem, p, fresh)
 		return res, run, "started"
@@ -151,7 +162,7 @@ func startRun(m *PlanMemory, p PlanInput, fresh PlanResult) (PlanResult, *PlanMe
 	first := m.Blocks[0]
 	run := &PlanMemory{
 		Mode: p.Mode, TargetSoc: p.TargetSoc, Deadline: p.Deadline,
-		Running: true, RunStart: first.Start, RunEnd: first.End,
+		Running: true, RunStart: first.Start, RunEnd: first.End, Runs: m.Runs + 1,
 		Blocks: append([]domain.PlanBlock{}, m.Blocks[1:]...),
 	}
 	run.RunCap = laterOf(first.End.Add(RunOver), p.Deadline.Add(RunPastDeadline))

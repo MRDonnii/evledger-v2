@@ -101,6 +101,7 @@ const (
 	keyCharge   = "charge:"
 	keyLimit    = "limit:"
 	keyZaptec   = "zaptec_cmd:"
+	keySoc      = "soc_at:"
 )
 
 // remember gemmer en værdi, hvis den er ændret. every sætter en bund for, hvor tit der skrives.
@@ -192,9 +193,7 @@ func (e *Engine) controlInput(now time.Time, ch domain.Charger, tel domain.Charg
 		DesiredAmps:   int(math.Round(ch.MaxCurrentA)),
 		EnergyKwh:     tel.EnergyKwh,
 	}
-	if v.Soc != nil {
-		in.Soc = *v.Soc
-	}
+	in.Soc, in.SocUnknown = e.socNow(v, e.controllerFor(ch.ID), now)
 	if vt != nil {
 		if vt.ChargeLimitSoc != nil {
 			in.CarLimitSoc = *vt.ChargeLimitSoc
@@ -204,12 +203,147 @@ func (e *Engine) controlInput(now time.Time, ch domain.Charger, tel domain.Charg
 	return in
 }
 
-// pluggedCharger er den ladeboks, bilen sidder i lige nu (tom tekst, hvis den ikke gør).
-func (e *Engine) pluggedCharger(vehicleID string) string {
+const (
+	socGrace     = 5 * time.Minute  // Målt så kort før kablet blev sat i, er procenten stadig god
+	socWakeAfter = 10 * time.Minute // Har bilen ikke svaret så længe efter, vækkes den én gang
+	socGiveUp    = 30 * time.Minute // Derefter regnes batteriet for lavt, så bilen ikke står uden strøm
+	socAssumed   = 30.0
+)
+
+func followsTesla(v domain.Vehicle) bool {
+	return v.APIDriver == "tesla_owner" || v.APIDriver == "tesla_fleet"
+}
+
+// noteSoc husker, hvornår batteriprocenten sidst blev målt på en vågen bil.
+func (e *Engine) noteSoc(vehicleID string, at time.Time) {
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+	if at.After(e.socAt[vehicleID]) {
+		e.socAt[vehicleID] = at
+	}
+}
+
+// seeSoc: når procenten ændrer sig, er den lige blevet målt, uanset hvor den kommer fra.
+func (e *Engine) seeSoc(v domain.Vehicle, now time.Time) {
+	if v.Soc == nil {
+		return
+	}
+	last, known := e.lastSoc[v.ID]
+	e.lastSoc[v.ID] = *v.Soc
+	if known && last != *v.Soc {
+		e.noteSoc(v.ID, now)
+	}
+}
+
+func (e *Engine) socMeasured(vehicleID string) time.Time {
+	e.memMu.Lock()
+	at, ok := e.socAt[vehicleID]
+	e.memMu.Unlock()
+	if ok {
+		return at
+	}
+	at, _ = time.Parse(time.RFC3339, e.recall(keySoc+vehicleID))
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+	if at.After(e.socAt[vehicleID]) {
+		e.socAt[vehicleID] = at
+	}
+	return e.socAt[vehicleID]
+}
+
+// socStale: batteriprocenten er fra før kablet blev sat i, så den kan være helt forkert.
+func (e *Engine) socStale(v domain.Vehicle, ctrl *core.Controller) bool {
+	at := ctrl.PluggedAt()
+	return followsTesla(v) && !at.IsZero() && e.socMeasured(v.ID).Before(at.Add(-socGrace))
+}
+
+// socNow er den batteriprocent, der styres efter. unknown er sand, når bilen ikke har svaret, og der må gættes lavt.
+func (e *Engine) socNow(v domain.Vehicle, ctrl *core.Controller, now time.Time) (soc float64, unknown bool) {
+	soc = 50
+	if v.Soc != nil {
+		soc = *v.Soc
+	}
+	if !e.socStale(v, ctrl) {
+		return soc, false
+	}
+	unknown = now.Sub(ctrl.PluggedAt()) >= socGiveUp
+	if unknown || v.ChargeMode == domain.ModeNow {
+		soc = math.Min(soc, socAssumed)
+	}
+	return soc, unknown
+}
+
+// askCar spørger bilen, når kablet er sat i, og vækker den én gang, hvis den ikke svarer.
+func (e *Engine) askCar(ctx context.Context, v domain.Vehicle, ctrl *core.Controller, now time.Time, dryRun bool) {
+	if !e.socStale(v, ctrl) {
+		return
+	}
+	at := ctrl.PluggedAt()
+	if now.Sub(e.askedCar) > 5*time.Minute {
+		e.askedCar = now
+		if tc := e.teslaFor(v); tc != nil && tc.Configured() {
+			tc.PollFast(10 * time.Minute)
+		}
+	}
+	if dryRun || now.Sub(at) < socWakeAfter || e.wokenFor[v.ID].Equal(at) {
+		return
+	}
+	e.wokenFor[v.ID] = at
+	go func() {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+		defer cancel()
+		_ = e.SyncVehicle(c, v.ID, true, "EV Ledger (batteriprocenten mangler)")
+	}()
+}
+
+// linkSingle: er der kun én bil og én ladeboks, hører de sammen, også selv om det ikke er valgt.
+func linkSingle(chargers []domain.Charger, vehicles []domain.Vehicle) {
+	if len(chargers) == 1 && len(vehicles) == 1 && chargers[0].ActiveVehicleID == "" {
+		chargers[0].ActiveVehicleID = vehicles[0].ID
+	}
+}
+
+func (e *Engine) linkedChargers() []domain.Charger {
 	chargers, err := e.db.ListChargers()
 	if err != nil {
-		return ""
+		return nil
 	}
+	vehicles, _ := e.db.ListVehicles()
+	linkSingle(chargers, vehicles)
+	return chargers
+}
+
+// UserChoseMode kaldes, når brugeren selv vælger en ladetilstand. Så gælder planen igen efter et stop.
+func (e *Engine) UserChoseMode(vehicleID string) {
+	for _, ch := range e.linkedChargers() {
+		if ch.ActiveVehicleID == vehicleID {
+			e.controllerFor(ch.ID).UserChoseMode()
+		}
+	}
+}
+
+// leaveDryRun: under prøvekørsel tæller styringen det, den ville have sendt. Det må ikke tælle med i rigtig drift.
+func (e *Engine) leaveDryRun() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id := range e.controllers {
+		e.controllers[id] = core.NewController()
+	}
+}
+
+// ownCarPlugged: husets egen bil melder selv, at den sidder i hjemme.
+func (e *Engine) ownCarPlugged(vehicleID string) bool {
+	v := e.vehicleByID(vehicleID)
+	if v == nil || !followsTesla(*v) || !v.Plugged {
+		return false
+	}
+	tel, err := e.db.GetVehicleTelemetry(vehicleID)
+	return err == nil && tel != nil && tel.IsHome != nil && *tel.IsHome
+}
+
+// pluggedCharger er den ladeboks, bilen sidder i lige nu (tom tekst, hvis den ikke gør).
+func (e *Engine) pluggedCharger(vehicleID string) string {
+	chargers := e.linkedChargers()
 	if tel, err := e.db.GetVehicleTelemetry(vehicleID); err == nil && tel != nil && tel.IsHome != nil && !*tel.IsHome {
 		return ""
 	}
@@ -326,6 +460,7 @@ func (e *Engine) controlSaveEvery(chargerID string, raw []byte) time.Duration {
 		return 0
 	}
 	now.LastChargingAt, before.LastChargingAt = time.Time{}, time.Time{}
+	now.LastSeenAt, before.LastSeenAt = time.Time{}, time.Time{}
 	a, _ := json.Marshal(now)
 	b, _ := json.Marshal(before)
 	if string(a) == string(b) {
@@ -342,7 +477,7 @@ func (e *Engine) homePosition(ctx context.Context, settings map[string]string, n
 	lat, _ := strconv.ParseFloat(settings["home_lat"], 64)
 	lon, _ := strconv.ParseFloat(settings["home_lon"], 64)
 	e.mu.RLock()
-	ha := e.ha
+	ha := e.ha.Load()
 	e.mu.RUnlock()
 	if ha != nil && ha.Configured() && now.Sub(e.homeAsked) >= homeRefresh(lat, lon) {
 		e.homeAsked = now
@@ -511,7 +646,7 @@ func (e *Engine) notify(targets, title, text string) {
 		return
 	}
 	e.mu.RLock()
-	ha := e.ha
+	ha := e.ha.Load()
 	e.mu.RUnlock()
 	if ha == nil || !ha.Configured() || strings.TrimSpace(targets) == "" {
 		return

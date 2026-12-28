@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MRDonnii/evledger-v2/internal/core"
@@ -29,7 +30,7 @@ type Engine struct {
 	prices      *drivers.PriceFetcher
 	mirror      *drivers.V1MirrorClient
 	secrets     *drivers.SecretsStore
-	ha          *drivers.HAClient
+	ha          atomic.Pointer[drivers.HAClient]
 	sessions    *SessionTracker
 	governor    *core.CommandGovernor
 	controllers map[string]*core.Controller
@@ -57,9 +58,13 @@ type Engine struct {
 	lastRejected map[string]string
 	homeAsked    time.Time
 	askedCar     time.Time
+	wokenFor     map[string]time.Time
+	lastSoc      map[string]float64
+	wasDryRun    bool
 
 	memMu sync.Mutex
 	saved map[string]savedValue
+	socAt map[string]time.Time
 }
 
 type savedValue struct {
@@ -84,7 +89,6 @@ func New(db *store.DB, ocpp *drivers.OCPPServer, ocppPort int, mirror *drivers.V
 		prices:      drivers.NewPriceFetcher(),
 		mirror:      mirror,
 		secrets:     secrets,
-		ha:          drivers.NewHAClient(haURL, haTok),
 		sessions:    NewSessionTracker(),
 		controllers: make(map[string]*core.Controller),
 		zaptecs:     make(map[string]*drivers.ZaptecClient),
@@ -102,7 +106,11 @@ func New(db *store.DB, ocpp *drivers.OCPPServer, ocppPort int, mirror *drivers.V
 		limits:       make(map[string]*limitMemory),
 		lastRejected: make(map[string]string),
 		saved:        make(map[string]savedValue),
+		socAt:        make(map[string]time.Time),
+		wokenFor:     make(map[string]time.Time),
+		lastSoc:      make(map[string]float64),
 	}
+	e.ha.Store(drivers.NewHAClient(haURL, haTok))
 	e.governor = core.NewGovernor(func() time.Time { return e.clock() })
 	e.guest = e.loadGuestState()
 	return e
@@ -179,7 +187,7 @@ func (e *Engine) PriceFetcher() *drivers.PriceFetcher {
 
 func (e *Engine) ReloadHA(url, token string) {
 	e.mu.Lock()
-	e.ha = drivers.NewHAClient(url, token)
+	e.ha.Store(drivers.NewHAClient(url, token))
 	e.mu.Unlock()
 	e.TriggerTick()
 }
@@ -221,7 +229,7 @@ func (e *Engine) SendTestNotification(ctx context.Context, targets string) (int,
 		targets = settings["notify_targets"]
 	}
 	e.mu.RLock()
-	ha := e.ha
+	ha := e.ha.Load()
 	e.mu.RUnlock()
 	if ha == nil || !ha.Configured() {
 		return 0, fmt.Errorf("Home Assistant er ikke forbundet")
@@ -239,7 +247,7 @@ func (e *Engine) RunSelftest(ctx context.Context) map[string]any {
 		"ok":     st.PriceNow != nil,
 		"detail": fmt.Sprintf("Kilde: %s · %d intervaller i cache", st.PriceSource, len(e.priceSlots)),
 	})
-	haOK := e.ha != nil && e.ha.Connected(ctx)
+	haOK := e.ha.Load() != nil && e.ha.Load().Connected(ctx)
 	items = append(items, map[string]any{
 		"name":   "Home Assistant",
 		"ok":     haOK,
@@ -431,6 +439,11 @@ func (e *Engine) Tick(ctx context.Context) {
 
 	vehicles, _ := e.db.ListVehicles()
 	chargers, _ := e.db.ListChargers()
+	linkSingle(chargers, vehicles)
+	if e.wasDryRun && !dryRun {
+		e.leaveDryRun()
+	}
+	e.wasDryRun = dryRun
 
 	// 1. Parallel read-only polling: v1-mirror (kun hvis sat) + direkte ladebokse + direkte biler + HA
 	var mirrorSnap *drivers.V1MirrorSnapshot
@@ -613,7 +626,8 @@ func (e *Engine) Tick(ctx context.Context) {
 		effTarget, deadline := g.Target, g.Deadline
 		goalByVeh[v.ID] = g
 
-		socVal := 50.0
+		e.seeSoc(v, now)
+		socVal, socOK := 50.0, true
 		if v.Soc != nil {
 			socVal = *v.Soc
 		}
@@ -624,10 +638,22 @@ func (e *Engine) Tick(ctx context.Context) {
 		if linkedCh != nil && linkedCh.ActiveVehicleID == v.ID && !e.guestOn(linkedCh.ID) {
 			ctrl := e.controllerFor(linkedCh.ID)
 			connected = ctrl.Plugged()
+			mem := e.planMemory(v.ID)
+			if v.WeekPlanEnabled && mem != nil && mem.Running && g.Deadline.Sub(mem.Deadline) > 6*time.Hour && g.Target < mem.TargetSoc {
+				// Afgangen er lige skiftet til næste dag. Den ladning, der er i gang, gør stadig dagens mål færdigt.
+				g.Target, effTarget = mem.TargetSoc, mem.TargetSoc
+				goalByVeh[v.ID] = g
+			}
+			if connected {
+				e.askCar(ctx, v, ctrl, now, dryRun)
+				socVal, _ = e.socNow(v, ctrl, now)
+				socOK = !e.socStale(v, ctrl)
+				reached = socVal >= effTarget-0.5
+			}
 			if connected && !reached {
 				reached = ctrl.CarDone(e.controlInput(now, *linkedCh, *linkedTel, zaptecSIDs[linkedCh.ID], v, tel, g))
 			}
-			if connected && reached && v.ChargeMode == domain.ModeNow && linkedTel.Online && linkedTel.State != domain.ChargerCharging && !dryRun {
+			if connected && reached && socOK && v.ChargeMode == domain.ModeNow && linkedTel.Online && linkedTel.State != domain.ChargerCharging && !dryRun {
 				e.endOneTime(&v, false, now)
 				vehByID[v.ID] = v
 			}
@@ -774,10 +800,6 @@ func (e *Engine) Tick(ctx context.Context) {
 		} else {
 			ctrl := e.controllerFor(ch.ID)
 			v, hasVeh := vehByID[ch.ActiveVehicleID]
-			if !hasVeh && len(vehicles) == 1 {
-				v = vehByID[vehicles[0].ID]
-				hasVeh = true
-			}
 
 			var vehPtr *domain.Vehicle
 			if hasVeh {
@@ -803,6 +825,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				in.WantChargeNow = plan.ChargeNow
 				in.PlanPowerKw = plan.PowerKw
 				in.PlanCovers = plan.Covers(planInByVeh[v.ID])
+				in.NoPrices = !core.HasPrices(planInByVeh[v.ID])
 				if !plan.ChargeNow && len(plan.Blocks) > 0 {
 					in.NextStart = plan.Blocks[0].Start
 				}
@@ -811,7 +834,11 @@ func (e *Engine) Tick(ctx context.Context) {
 				if finished != nil {
 					e.notifyFinished(settings["notify_targets"], *finished, in.TargetReached, tel.State)
 				}
-				out = ctrl.Decide(in)
+				if ch.Enabled {
+					out = ctrl.Decide(in)
+				} else {
+					out = core.ControlOutput{Action: domain.ActionNone, StatusCode: "disabled", Explanation: "Ladeboksen er slået fra her, så den styres ikke."}
+				}
 				if out.Action != domain.ActionNone {
 					cmdDetail = decisionDetail(v.Soc, g, plan, priceNow, e.loc)
 				}
@@ -870,7 +897,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		})
 	}
 
-	haConnected := e.ha != nil && e.ha.Connected(ctx)
+	haConnected := e.ha.Load() != nil && e.ha.Load().Connected(ctx)
 	site := domain.SiteSummary{
 		Online:        haConnected || chargerTotalW > 0,
 		ChargerTotalW: chargerTotalW,
@@ -894,6 +921,12 @@ func (e *Engine) Tick(ctx context.Context) {
 	ocppConn := []string{}
 	if e.ocpp != nil {
 		ocppConn = e.ocpp.ConnectedIDs()
+	}
+
+	for _, v := range vehicles {
+		if at := e.socMeasured(v.ID); followsTesla(v) && !at.IsZero() {
+			e.remember(keySoc+v.ID, at.UTC().Format(time.RFC3339), now, time.Minute)
+		}
 	}
 
 	state := domain.DashboardState{
@@ -927,7 +960,7 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 	if v.APIDriver == "tesla_owner" || v.APIDriver == "tesla_fleet" {
 		tc := e.teslaFor(*v)
 		if tc.Configured() {
-			v.SupportsCommands = (e.ha != nil && e.ha.Configured() && v.HAConfigJSON != "" && v.HAConfigJSON != "{}") || tc.SupportsCommands()
+			v.SupportsCommands = (e.ha.Load() != nil && e.ha.Load().Configured() && v.HAConfigJSON != "" && v.HAConfigJSON != "{}") || tc.SupportsCommands()
 			res := tc.Poll(ctx, homeLat, homeLon, force)
 			if res != nil && res.Online {
 				if res.Soc != nil {
@@ -941,6 +974,9 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 				}
 				if res.Charging != nil {
 					v.Charging = *res.Charging
+				}
+				if res.Awake && res.Soc != nil {
+					e.noteSoc(v.ID, res.ReadAt)
 				}
 				v.LastAPISync = now.Format(time.RFC3339)
 				_ = e.db.UpdateVehicleLive(*v)
@@ -1019,8 +1055,8 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 	}
 
 	// 2. Direkte Home Assistant fallback/bridge (ha_config)
-	if e.ha != nil && e.ha.Configured() && v.HAConfigJSON != "" && v.HAConfigJSON != "{}" {
-		soc, rng, plg, chg := e.ha.PollVehicleHA(ctx, v.HAConfigJSON)
+	if e.ha.Load() != nil && e.ha.Load().Configured() && v.HAConfigJSON != "" && v.HAConfigJSON != "{}" {
+		soc, rng, plg, chg := e.ha.Load().PollVehicleHA(ctx, v.HAConfigJSON)
 		tel, _ := e.db.GetVehicleTelemetry(v.ID)
 		if tel == nil {
 			tel = &domain.VehicleTelemetry{VehicleID: v.ID}
@@ -1233,8 +1269,8 @@ func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command stri
 	if tc != nil && tc.SupportsCommands() {
 		via = "Tesla Fleet"
 		cmdErr = tc.SendFleetCommand(ctx, command, params)
-	} else if e.ha != nil && e.ha.Configured() {
-		cmdErr = e.ha.SendVehicleCommand(ctx, veh.HAConfigJSON, command, params)
+	} else if e.ha.Load() != nil && e.ha.Load().Configured() {
+		cmdErr = e.ha.Load().SendVehicleCommand(ctx, veh.HAConfigJSON, command, params)
 	} else {
 		return "", fmt.Errorf("hverken Tesla Fleet eller Home Assistant er konfigureret til bilkommandoer")
 	}
@@ -1273,10 +1309,10 @@ func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command stri
 }
 
 func (e *Engine) mergeHAControls(ctx context.Context, haConfigJSON string, tel *domain.VehicleTelemetry) bool {
-	if e.ha == nil || !e.ha.Configured() || haConfigJSON == "" || haConfigJSON == "{}" {
+	if e.ha.Load() == nil || !e.ha.Load().Configured() || haConfigJSON == "" || haConfigJSON == "{}" {
 		return false
 	}
-	ctrl := e.ha.PollVehicleControlsHA(ctx, haConfigJSON)
+	ctrl := e.ha.Load().PollVehicleControlsHA(ctx, haConfigJSON)
 	if ctrl == nil {
 		return false
 	}
@@ -1495,8 +1531,8 @@ func (e *Engine) SyncVehicle(ctx context.Context, vehicleID string, wake bool, a
 	if wake && !e.State().DryRun {
 		if tc != nil && tc.SupportsCommands() {
 			_ = tc.WakeUp(ctx)
-		} else if e.ha != nil && e.ha.Configured() {
-			_ = e.ha.SendVehicleCommand(ctx, veh.HAConfigJSON, "wake", nil)
+		} else if e.ha.Load() != nil && e.ha.Load().Configured() {
+			_ = e.ha.Load().SendVehicleCommand(ctx, veh.HAConfigJSON, "wake", nil)
 		}
 	}
 	if tc != nil && tc.Configured() {

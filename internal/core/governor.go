@@ -16,7 +16,7 @@ const (
 	AntiToggleCooldown = 5 * time.Minute
 	RestartCooldown    = 30 * time.Minute
 	FailureBackoffBase = 2 * time.Minute
-	FailureBackoffMax  = 30 * time.Minute
+	FailureBackoffMax  = 15 * time.Minute
 )
 
 type cmdRecord struct {

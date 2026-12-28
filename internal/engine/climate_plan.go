@@ -348,8 +348,8 @@ func (e *Engine) UpdateClimatePlan(ctx context.Context, vehicleID string, patch 
 	climateLocalWrite[vehicleID] = time.Now()
 	climateWriteMu.Unlock()
 
-	if e.ha != nil && e.ha.Configured() {
-		cp.HASynced = e.ha.WriteClimatePlanHA(ctx, vehicleHASlugs(*veh), cp)
+	if e.ha.Load() != nil && e.ha.Load().Configured() {
+		cp.HASynced = e.ha.Load().WriteClimatePlanHA(ctx, vehicleHASlugs(*veh), cp)
 	}
 	e.saveStoredClimatePlan(vehicleID, cp)
 	e.db.AppendEvent("climate_plan", "info", vehicleID, fmt.Sprintf("Klimaplan opdateret for %s af %s", veh.Name, actor), cp.StatusText, "ok")
@@ -382,8 +382,8 @@ func (e *Engine) evalAndSyncClimatePlan(ctx context.Context, nowLocal time.Time,
 	recentLocal := time.Since(climateLocalWrite[v.ID]) < 45*time.Second
 	climateWriteMu.Unlock()
 
-	if e.ha != nil && e.ha.Configured() {
-		if snap, ok := e.ha.ReadClimatePlanHA(ctx, slugs); ok && snap != nil {
+	if e.ha.Load() != nil && e.ha.Load().Configured() {
+		if snap, ok := e.ha.Load().ReadClimatePlanHA(ctx, slugs); ok && snap != nil {
 			haSlug = snap.Slug
 			cp.HASynced = true
 			if !recentLocal {
@@ -421,8 +421,8 @@ func (e *Engine) evalAndSyncClimatePlan(ctx context.Context, nowLocal time.Time,
 		cp.OnceUnix = 0
 		cp.OnceAt = ""
 		changed = true
-		if haSlug != "" && e.ha != nil {
-			e.ha.WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, 0, 0, "")
+		if haSlug != "" && e.ha.Load() != nil {
+			e.ha.Load().WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, 0, 0, "")
 		}
 	}
 
@@ -448,8 +448,8 @@ func (e *Engine) evalAndSyncClimatePlan(ctx context.Context, nowLocal time.Time,
 			cp.StopAtUnix = 0
 			cp.StatusText = fmt.Sprintf("Kørt kl. %s – klimaet fortsætter", nowLocal.Format("15:04"))
 			changed = true
-			if haSlug != "" && e.ha != nil {
-				e.ha.WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, 0, cp.OnceUnix, cp.StatusText)
+			if haSlug != "" && e.ha.Load() != nil {
+				e.ha.Load().WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, 0, cp.OnceUnix, cp.StatusText)
 			}
 		} else if nowUnix >= cp.StopAtUnix {
 			cp.StopAtUnix = 0
@@ -469,8 +469,8 @@ func (e *Engine) evalAndSyncClimatePlan(ctx context.Context, nowLocal time.Time,
 					_, _ = e.SendVehicleCommand(cctx, vid, "climate_off", nil, "klimaplan")
 				}(v.ID, cp.Defrost)
 			}
-			if haSlug != "" && e.ha != nil {
-				e.ha.WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, 0, cp.OnceUnix, cp.StatusText)
+			if haSlug != "" && e.ha.Load() != nil {
+				e.ha.Load().WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, 0, cp.OnceUnix, cp.StatusText)
 			}
 		}
 	}
@@ -499,8 +499,8 @@ func (e *Engine) evalAndSyncClimatePlan(ctx context.Context, nowLocal time.Time,
 				changed = true
 				if skipReason != "" {
 					cp.StatusText = fmt.Sprintf("Sprang over kl. %s – %s", nowLocal.Format("15:04"), skipReason)
-					if haSlug != "" && e.ha != nil {
-						e.ha.WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, 0, cp.OnceUnix, cp.StatusText)
+					if haSlug != "" && e.ha.Load() != nil {
+						e.ha.Load().WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, 0, cp.OnceUnix, cp.StatusText)
 					}
 				} else {
 					cp.StopAtUnix = goalUnix + int64(cp.StopAfterMin)*60
@@ -521,8 +521,8 @@ func (e *Engine) evalAndSyncClimatePlan(ctx context.Context, nowLocal time.Time,
 							}
 						}(v.ID, cp.TempC, cp.Defrost)
 					}
-					if haSlug != "" && e.ha != nil {
-						e.ha.WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, cp.StopAtUnix, cp.OnceUnix, cp.StatusText)
+					if haSlug != "" && e.ha.Load() != nil {
+						e.ha.Load().WriteClimateRuntimeHA(ctx, haSlug, cp.LastGoalUnix, cp.StopAtUnix, cp.OnceUnix, cp.StatusText)
 					}
 				}
 			}

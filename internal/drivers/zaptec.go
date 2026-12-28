@@ -167,6 +167,10 @@ func (z *ZaptecClient) Poll(ctx context.Context) domain.ChargerTelemetry {
 		z.mu.Unlock()
 		return domain.ChargerTelemetry{ChargerID: z.localID, State: domain.ChargerOffline, Online: false, ActivePhases: z.phases, UpdatedAt: now}
 	}
+	if !z.online && z.clock().Before(z.nextRegularPoll) {
+		z.mu.Unlock() // Boksen er væk fra skyen. Spørg roligt, ellers svarer Zaptec "for mange kald"
+		return domain.ChargerTelemetry{ChargerID: z.localID, State: domain.ChargerOffline, Online: false, ActivePhases: z.phases, UpdatedAt: now}
+	}
 	if z.cachedTel != nil && z.clock().Before(z.nextRegularPoll) {
 		cp := *z.cachedTel
 		z.mu.Unlock()
@@ -254,7 +258,7 @@ func (z *ZaptecClient) Poll(ctx context.Context) domain.ChargerTelemetry {
 	z.online = onlineStr != "0" && onlineStr != "false"
 	if !z.online {
 		z.cachedTel = nil
-		z.nextRegularPoll = z.clock().Add(120 * time.Second)
+		z.nextRegularPoll = z.clock().Add(60 * time.Second)
 		z.lastError = "Laderen er offline i Zaptec-skyen; data er gamle"
 		return domain.ChargerTelemetry{ChargerID: z.localID, State: domain.ChargerOffline, Online: false, ActivePhases: z.phases, UpdatedAt: now}
 	}

@@ -187,6 +187,7 @@ var (
 )
 
 type night struct {
+	mu     sync.Mutex
 	t      *testing.T
 	db     *store.DB
 	eng    *Engine
@@ -257,7 +258,7 @@ func newNight(t *testing.T, start time.Time, car fakeCar, prices []domain.PriceS
 // boot starter motoren forfra på samme database, som når serveren genstartes.
 func (n *night) boot(prices []domain.PriceSlot) {
 	n.eng = New(n.db, nil, 0, nil, nil)
-	n.eng.clock = func() time.Time { return n.now }
+	n.eng.clock = func() time.Time { n.mu.Lock(); defer n.mu.Unlock(); return n.now }
 	n.eng.priceSlots = prices
 	n.eng.notifyHook = func(title, text string) {
 		n.alerts = append(n.alerts, n.now.In(cph).Format("15:04")+" "+title)
@@ -265,7 +266,9 @@ func (n *night) boot(prices []domain.PriceSlot) {
 }
 
 func (n *night) tick() {
+	n.mu.Lock()
 	n.now = n.now.Add(10 * time.Second)
+	n.mu.Unlock()
 	n.box.step(10 * time.Second)
 	if n.now.Sub(n.seenAt) >= n.every {
 		n.seenAt = n.now

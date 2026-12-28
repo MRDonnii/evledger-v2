@@ -30,8 +30,8 @@ const (
 	OfflineAlertAfter = 15 * time.Minute
 
 	maxStartsPerPeriod = 2
-	maxCommandErrors   = 5
-	maxGuardErrors     = 3
+	// ReplugGap: har boksen været væk så længe, og har den bagefter et nyt nummer på tilslutningen, er kablet taget ud og sat i igen.
+	ReplugGap = 10 * time.Minute
 )
 
 // ControlInput er øjebliksbilledet til den deterministiske lade-tilstandsmaskine.
@@ -55,6 +55,8 @@ type ControlInput struct {
 	Deadline      time.Time
 	NextStart     time.Time // Næste planlagte start (nul = ingen)
 	PlanCovers    bool      // En kommende blok i planen dækker behovet inden afgang
+	NoPrices      bool      // Der er slet ingen priser mellem nu og afgang
+	SocUnknown    bool      // Bilen har ikke svaret, siden kablet blev sat i. Soc er et forsigtigt gæt
 	DesiredAmps   int
 }
 
@@ -108,6 +110,8 @@ type ControlState struct {
 	OutsideSince    time.Time         `json:"outside_since"`
 	UserStopped     bool              `json:"user_stopped"`
 	UserStarted     bool              `json:"user_started"`
+	GuestHold       bool              `json:"guest_hold"`   // Gæstens bil sidder stadig i
+	LastSeenAt      time.Time         `json:"last_seen_at"` // Seneste rigtige svar fra boksen med bil i
 	GuardUsed       bool              `json:"guard_used"`
 	GuardErrors     int               `json:"guard_errors"`
 	GuardUntil      time.Time         `json:"guard_until"`
@@ -129,9 +133,8 @@ type ControlState struct {
 //
 // Decide foreslår en handling, og Commit fortæller, hvad der skete. Kun det, der faktisk blev sendt, tæller.
 type Controller struct {
-	mu       sync.Mutex
-	s        ControlState
-	restored bool
+	mu sync.Mutex
+	s  ControlState
 }
 
 func NewController() *Controller {
@@ -157,7 +160,6 @@ func (c *Controller) Import(raw []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.s = s
-	c.restored = true
 	return nil
 }
 
@@ -168,11 +170,11 @@ func (c *Controller) Plugged() bool {
 	return c.s.Plugged
 }
 
-// ChargedThisPlug er sand, når der har været ladet, siden kablet blev sat i.
-func (c *Controller) ChargedThisPlug() bool {
+// PluggedAt er, hvornår kablet blev sat i. Nul, når det sad i, allerede første gang boksen blev set.
+func (c *Controller) PluggedAt() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.s.ChargedInPlug
+	return c.s.PluggedAt
 }
 
 // MarkUserStop husker brugerens eget stop. Var bilen i gang efter planen (eller på "Lad nu"), holdes den stoppet,
@@ -201,21 +203,36 @@ func (c *Controller) MarkUserStart(now time.Time) {
 	c.record(domain.ActionStart, now)
 	c.s.UserStopped = false
 	c.s.UserStarted = true
+	c.s.GuestHold = false
 	c.s.LastStartAt = now
 }
 
-// ClearUserStop fjerner brugerens stop.
-func (c *Controller) ClearUserStop() {
+// UserChoseMode kaldes, når brugeren vælger en tilstand, også når det er den samme som før. Så gælder planen igen.
+func (c *Controller) UserChoseMode() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.s.UserStopped || c.s.GuestHold {
+		c.endPeriod()
+	}
 	c.s.UserStopped = false
+	c.s.UserStarted = false
+	c.s.GuestHold = false
+}
+
+// HoldForGuest holder planen tilbage, til gæstens bil er taget ud. Ellers ville husets egen plan lade gæstens bil.
+func (c *Controller) HoldForGuest() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.s.Plugged {
+		c.s.GuestHold = true
+	}
 }
 
 func (c *Controller) reset() {
 	c.s = ControlState{
 		Alerts: map[string]bool{},
 		// Tid for seneste kommando overlever, så ladeboksen altid får ro til at svare.
-		LastCommand: c.s.LastCommand, LastCommandAt: c.s.LastCommandAt,
+		LastCommand: c.s.LastCommand, LastCommandAt: c.s.LastCommandAt, LastSeenAt: c.s.LastSeenAt,
 	}
 }
 
@@ -245,6 +262,7 @@ func (c *Controller) observe(in ControlInput) bool {
 	case domain.ChargerDisconnected:
 		c.s.OfflineSince = time.Time{}
 		if !c.s.Plugged {
+			c.s.LastSeenAt = in.Now
 			return false
 		}
 		if c.s.GoneSince.IsZero() {
@@ -255,28 +273,30 @@ func (c *Controller) observe(in ControlInput) bool {
 			return false
 		}
 		c.reset()
-		c.restored = false
 		return true
 	}
 
 	c.s.OfflineSince = time.Time{}
 	replugged := false
 	if c.s.Plugged && in.SessionID != "" && c.s.SessionID != "" && in.SessionID != c.s.SessionID {
-		// Et nyt nummer alene er ikke nok (egne kommandoer kan også give et). Der skal også være set en
-		// tom boks, eller serveren skal have været nede imens.
-		wasDown := c.restored && in.Now.Sub(c.s.LastCommandAt) > 10*time.Minute
-		if !c.s.GoneSince.IsZero() || wasDown {
+		// Et nyt nummer alene er ikke nok (egne kommandoer kan også give et). Der skal også være set en tom boks,
+		// eller boksen (eller serveren) skal have været væk imens, uden at det var lige efter en kommando.
+		away := !c.s.LastSeenAt.IsZero() && in.Now.Sub(c.s.LastSeenAt) >= ReplugGap && c.s.LastSeenAt.Sub(c.s.LastCommandAt) > 2*time.Minute
+		if !c.s.GoneSince.IsZero() || away {
 			c.reset()
+			c.s.LastSeenAt = in.Now
 			replugged = true
 		}
 	}
-	c.restored = false
 	c.s.GoneSince = time.Time{}
 	if !c.s.Plugged {
 		c.s.Plugged = true
-		c.s.PluggedAt = in.Now
 		c.s.IdleSince = in.Now
+		if !c.s.LastSeenAt.IsZero() {
+			c.s.PluggedAt = in.Now
+		}
 	}
+	c.s.LastSeenAt = in.Now
 	if in.SessionID != "" {
 		c.s.SessionID = in.SessionID
 	}
@@ -352,6 +372,11 @@ func (c *Controller) decide(in ControlInput) ControlOutput {
 		return hold("manual", "Manuel tilstand – EV Ledger styrer ikke laderen.")
 	}
 
+	if s.GuestHold {
+		c.setWant(false, in.Now)
+		return hold("guest_hold", "Gæstens bil sidder stadig i. Planen begynder igen, når kablet har været ude, eller du vælger en tilstand.")
+	}
+
 	// Ro efter seneste kommando, så skyen og bilen kan nå at følge med
 	if !s.LastCommandAt.IsZero() && in.Now.Sub(s.LastCommandAt) < SettleWindow {
 		if charging && s.Want {
@@ -362,6 +387,9 @@ func (c *Controller) decide(in ControlInput) ControlOutput {
 
 	if in.Mode == domain.ModePause || in.Mode == domain.ModeOff {
 		c.setWant(false, in.Now)
+		if s.UserStarted {
+			return hold("user_started", "Du har selv startet ladningen – den får lov at køre.")
+		}
 		if charging {
 			return c.stop("pause", 2, true, in.Now, string(in.Mode), "Stopper ladningen, fordi den er sat på pause.")
 		}
@@ -416,8 +444,7 @@ func (c *Controller) wanted(in ControlInput, charging bool) ControlOutput {
 	}
 
 	switch {
-	case s.StartErrors >= maxCommandErrors:
-	case !c.errorPauseOver(in.Now, s.StartErrors):
+	case attempts < maxStartsPerPeriod && !c.errorPauseOver(in.Now, s.StartErrors):
 		return hold("start_error", "Ladeboksen tog ikke imod startbeskeden – prøver igen om lidt.")
 	case attempts == 0:
 		return ControlOutput{
@@ -481,11 +508,14 @@ func (c *Controller) unwanted(in ControlInput, charging, wasWanted bool) Control
 func (c *Controller) guard(in ControlInput, startsExhausted bool) (ControlOutput, bool) {
 	s := &c.s
 	if s.GuardUsed || s.UserStopped || in.TargetReached || in.Deadline.IsZero() ||
-		(in.Mode != domain.ModeSmart && in.Mode != domain.ModeSolarCheapest) ||
+		(in.Mode != domain.ModeSmart && in.Mode != domain.ModeSolarCheapest && !(in.NoPrices && in.Mode != domain.ModeNow)) ||
 		in.PlanPowerKw <= 0.5 || in.TargetSoc <= in.Soc+1.0 {
 		return ControlOutput{}, false
 	}
 	if in.PlanCovers && !startsExhausted {
+		return ControlOutput{}, false
+	}
+	if in.SocUnknown && s.ChargedInPlug { // Uden batteriprocent kan den lige så godt være fuld – der startes ikke igen og igen
 		return ControlOutput{}, false
 	}
 	if s.IdleSince.IsZero() || in.Now.Sub(s.IdleSince) < DeadlineIdleMin ||
@@ -513,7 +543,7 @@ func (c *Controller) stop(reason string, max int, priority bool, now time.Time, 
 		s.StopsSent = 0
 		s.StopErrors = 0
 	}
-	if s.StopsSent >= max || s.StopErrors >= maxCommandErrors {
+	if s.StopsSent >= max {
 		return hold(code, "Stop er sendt, men bilen lader stadig. Der sendes ikke flere.")
 	}
 	if s.StopsSent > 0 && now.Sub(s.LastStopAt) < StopRepeatAfter {
@@ -540,9 +570,6 @@ func (c *Controller) Commit(out ControlOutput, res CommandResult, now time.Time)
 		switch {
 		case guard:
 			s.GuardErrors++
-			if s.GuardErrors >= maxGuardErrors {
-				s.GuardUsed = true
-			}
 		case out.Action == domain.ActionStart:
 			s.StartErrors++
 		case out.Action == domain.ActionStop:
@@ -596,12 +623,13 @@ func (c *Controller) endPeriod() {
 	s.OutsideSince = time.Time{}
 }
 
-// errorPauseOver giver længere og længere pause mellem forsøg, som ladeboksen ikke tog imod: 2, 4, 8, 16 minutter.
+// errorPauseOver giver længere og længere pause mellem forsøg, som ladeboksen ikke tog imod: 2, 4, 8 og derefter 15 minutter.
+// Der gives aldrig helt op: en afvist besked når ikke bilen og slider ikke på noget, men en bil uden strøm er den værste fejl.
 func (c *Controller) errorPauseOver(now time.Time, errs int) bool {
 	if errs <= 0 {
 		return true
 	}
-	return now.Sub(c.s.LastErrorAt) >= FailureBackoffBase*time.Duration(1<<min(errs-1, 4))
+	return now.Sub(c.s.LastErrorAt) >= min(FailureBackoffBase*time.Duration(1<<min(errs-1, 4)), FailureBackoffMax)
 }
 
 // carStopsItself: bilens egen grænse passer med målet, så den afslutter selv pænere, end et stop udefra kan.
@@ -648,6 +676,15 @@ func (c *Controller) estimatedSoc(in ControlInput) float64 {
 	return math.Min(100, in.Soc+(in.EnergyKwh-s.SocEnergy)*ChargeEff/math.Max(in.CapacityKwh, 10)*100)
 }
 
+// couldHaveMade: sad bilen i længe nok til, at det, der mangler, kunne være nået?
+func (c *Controller) couldHaveMade(in ControlInput) bool {
+	if c.s.PluggedAt.IsZero() {
+		return true
+	}
+	hours := NeedKwh(in.Soc, in.TargetSoc, in.CapacityKwh) / math.Max(in.PlanPowerKw, 1)
+	return c.s.CheckDeadline.Sub(c.s.PluggedAt) >= time.Duration(hours*float64(time.Hour))+15*time.Minute
+}
+
 func (c *Controller) clearAlerts(codes ...string) {
 	for _, code := range codes {
 		delete(c.s.Alerts, code)
@@ -682,6 +719,18 @@ func (c *Controller) alerts(in ControlInput) []Alert {
 		c.clearAlerts("offline")
 	}
 
+	if s.GuestHold {
+		if in.WantChargeNow {
+			tell("guest_hold", "Venter på gæstens bil",
+				"Planen skulle lade nu, men gæstens bil sidder stadig i laderen. Er det din egen bil, så vælg Smart igen.")
+		}
+		return out
+	}
+	if s.Plugged && in.SocUnknown && auto {
+		tell("soc_unknown", "Bilen svarer ikke",
+			"Batteriprocenten er ikke målt, siden kablet blev sat i. Bilen lader for en sikkerheds skyld, som om batteriet er lavt.")
+	}
+
 	// Blev bilen klar til tiden? (Afgangen flytter til næste dag 10 min før, derfor huskes den her.)
 	if !in.Deadline.IsZero() {
 		flip := !s.CheckDeadline.IsZero() && in.Now.Before(s.CheckDeadline) &&
@@ -690,7 +739,7 @@ func (c *Controller) alerts(in ControlInput) []Alert {
 		if due {
 			late := in.Now.Sub(s.CheckDeadline)
 			if s.Plugged && auto && !s.UserStopped && late < 30*time.Minute && !in.TargetReached && !c.carDone(in) &&
-				in.Soc > 0 && in.Soc < in.TargetSoc-3 {
+				!s.GuestHold && !in.SocUnknown && in.Soc > 0 && in.Soc < in.TargetSoc-3 && c.couldHaveMade(in) {
 				delete(s.Alerts, "deadline_missed")
 				tell("deadline_missed", "Bilen nåede ikke målet",
 					fmt.Sprintf("Bilen er på %.0f %%, og målet var %.0f %% nu.", in.Soc, in.TargetSoc))
@@ -715,7 +764,8 @@ func (c *Controller) alerts(in ControlInput) []Alert {
 	}
 
 	guardFailed := s.GuardUsed && !s.GuardUntil.IsZero() && in.Now.Before(s.GuardUntil)
-	if !charging && !s.UserStopped && auto && !in.TargetReached && !c.carDone(in) {
+	maybeFull := in.SocUnknown && s.ChargedInPlug // Uden batteriprocent kan en bil, der er holdt op, lige så godt være fuld
+	if !charging && !s.UserStopped && auto && !in.TargetReached && !c.carDone(in) && !maybeFull {
 		waited := in.Now.Sub(s.LastStartAt) >= AlertAfter && in.Now.Sub(s.LastChargingAt) >= AlertAfter
 		if waited && ((s.Want && s.StartsSent >= maxStartsPerPeriod) || (guardFailed && need)) {
 			tell("start_failed", "Bilen lader ikke",

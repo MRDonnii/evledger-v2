@@ -495,6 +495,9 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if patch.ChargeMode != nil && patch.Name == nil { // Et tryk på en tilstand, ikke bare gemte indstillinger
+		s.eng.UserChoseMode(target.ID)
+	}
 	s.db.AppendEvent("vehicle", "info", target.ID,
 		fmt.Sprintf("%s opdateret af %s (tilstand=%s, mål=%.0f%%, klar=%s)", target.Name, u.Username, target.ChargeMode, target.TargetSoc, target.ReadyBy),
 		"bruger", "gemt")
