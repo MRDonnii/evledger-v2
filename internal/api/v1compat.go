@@ -196,7 +196,7 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 
 		isPlugged := v.Plugged || v.Charging
 		if vv.Telemetry != nil && vv.Telemetry.Details != nil {
-			if strings.EqualFold(vv.Telemetry.Details.ChargePortLatch, "Engaged") {
+			if vv.Telemetry.Details.ChargePortOpen && strings.EqualFold(vv.Telemetry.Details.ChargePortLatch, "Engaged") {
 				isPlugged = true
 			}
 		}

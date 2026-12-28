@@ -51,6 +51,11 @@ type TeslaOwnerClient struct {
 	backoffUntil  time.Time
 	failCount     int
 	lastError     string
+
+	lastGeoLat  float64
+	lastGeoLon  float64
+	lastGeoName string
+	lastGeoAt   time.Time
 }
 
 func NewTeslaOwnerClient(vehicleID string, cfg map[string]any, secrets *SecretsStore) *TeslaOwnerClient {
@@ -464,6 +469,9 @@ func (t *TeslaOwnerClient) Poll(ctx context.Context, homeLat, homeLon float64, f
 			locName = "Hjemme"
 		}
 	}
+	if lat != nil && lon != nil && (isHome == nil || !*isHome) {
+		locName = t.reverseGeocodeShort(ctx, *lat, *lon)
+	}
 
 	var chargeRateKmh *float64
 	if cs.ChargeRate != nil {
@@ -659,6 +667,110 @@ func roundPtr(p *float64, decimals int) *float64 {
 	pow := math.Pow(10, float64(decimals))
 	v := math.Round(*p*pow) / pow
 	return &v
+}
+
+type nominatimAddress struct {
+	Road         string `json:"road"`
+	Pedestrian   string `json:"pedestrian"`
+	Footway      string `json:"footway"`
+	HouseNumber  string `json:"house_number"`
+	Suburb       string `json:"suburb"`
+	City         string `json:"city"`
+	Town         string `json:"town"`
+	Village      string `json:"village"`
+	Municipality string `json:"municipality"`
+}
+
+func formatShortDanishAddress(addr nominatimAddress) string {
+	street := strings.TrimSpace(addr.Road)
+	if street == "" {
+		street = strings.TrimSpace(addr.Pedestrian)
+	}
+	if street == "" {
+		street = strings.TrimSpace(addr.Footway)
+	}
+	house := strings.TrimSpace(addr.HouseNumber)
+	city := strings.TrimSpace(addr.City)
+	if city == "" {
+		city = strings.TrimSpace(addr.Town)
+	}
+	if city == "" {
+		city = strings.TrimSpace(addr.Village)
+	}
+	if city == "" {
+		city = strings.TrimSpace(addr.Suburb)
+	}
+	if city == "" {
+		city = strings.TrimSpace(addr.Municipality)
+	}
+
+	if street != "" && house != "" {
+		return street + " " + house
+	}
+	if street != "" && city != "" {
+		return street + ", " + city
+	}
+	if street != "" {
+		return street
+	}
+	return city
+}
+
+func (t *TeslaOwnerClient) reverseGeocodeShort(ctx context.Context, lat, lon float64) string {
+	t.mu.Lock()
+	sameSpot := !t.lastGeoAt.IsZero() && haversineMeters(lat, lon, t.lastGeoLat, t.lastGeoLon) <= 60.0
+	if sameSpot && t.lastGeoName != "" {
+		name := t.lastGeoName
+		t.mu.Unlock()
+		return name
+	}
+	if sameSpot && time.Since(t.lastGeoAt) < 10*time.Minute {
+		name := t.lastGeoName
+		t.mu.Unlock()
+		return name
+	}
+	t.mu.Unlock()
+
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	u := fmt.Sprintf("https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.5f&lon=%.5f&zoom=18&addressdetails=1", lat, lon)
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, u, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "EVLedger-v2/2.0 (homelab)")
+	req.Header.Set("Accept-Language", "da,en;q=0.5")
+	resp, err := t.client.Do(req)
+	if err != nil {
+		t.mu.Lock()
+		t.lastGeoLat, t.lastGeoLon, t.lastGeoAt = lat, lon, time.Now()
+		t.mu.Unlock()
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		t.mu.Lock()
+		t.lastGeoLat, t.lastGeoLon, t.lastGeoAt = lat, lon, time.Now()
+		t.mu.Unlock()
+		return ""
+	}
+	var payload struct {
+		Address nominatimAddress `json:"address"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.mu.Lock()
+		t.lastGeoLat, t.lastGeoLon, t.lastGeoAt = lat, lon, time.Now()
+		t.mu.Unlock()
+		return ""
+	}
+	short := formatShortDanishAddress(payload.Address)
+	t.mu.Lock()
+	t.lastGeoLat = lat
+	t.lastGeoLon = lon
+	t.lastGeoName = short
+	t.lastGeoAt = time.Now()
+	t.mu.Unlock()
+	return short
 }
 
 func haversineMeters(lat1, lon1, lat2, lon2 float64) float64 {

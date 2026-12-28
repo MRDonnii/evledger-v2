@@ -199,3 +199,20 @@ func TestFuseProtectionAndSolarCloudBuffer(t *testing.T) {
 		t.Fatalf("expected solar charging to pause after cloud buffer expires")
 	}
 }
+
+func TestDeriveActivityAwayIgnoresHomeCharger(t *testing.T) {
+	soc := 95.0
+	isHome := false
+	v := domain.Vehicle{ID: "v1", Plugged: false, Charging: false, Soc: &soc, TargetSoc: 100}
+	tel := &domain.VehicleTelemetry{Awake: true, IsHome: &isHome, LocationName: "Hovedgaden 12"}
+	ch := &domain.ChargerTelemetry{State: domain.ChargerReady}
+	blocks := []domain.PlanBlock{{Start: time.Now().Add(time.Hour), End: time.Now().Add(2 * time.Hour)}}
+
+	got := DeriveActivity(v, tel, ch, blocks, time.UTC)
+	if got.Code != "parked_away" {
+		t.Fatalf("expected parked_away when away from home, got %+v", got)
+	}
+	if got.Label != "Parkeret · Hovedgaden 12" {
+		t.Fatalf("expected location in label, got %q", got.Label)
+	}
+}

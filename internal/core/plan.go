@@ -596,7 +596,9 @@ func DeriveActivity(v domain.Vehicle, tel *domain.VehicleTelemetry, ch *domain.C
 		return domain.ActivityView{Code: "charging", Label: lbl, ShortLabel: fmt.Sprintf("Lader %.1f kW", liveKw), Tone: "emerald"}
 	}
 
-	plugged := v.Plugged || (ch != nil && ch.State != domain.ChargerDisconnected && ch.State != domain.ChargerUnknown && ch.State != domain.ChargerOffline)
+	homeChargerPlugged := (tel == nil || tel.IsHome == nil || *tel.IsHome) &&
+		ch != nil && ch.State != domain.ChargerDisconnected && ch.State != domain.ChargerUnknown && ch.State != domain.ChargerOffline
+	plugged := v.Plugged || homeChargerPlugged
 	if plugged {
 		if v.Soc != nil && *v.Soc >= v.TargetSoc-0.5 {
 			return domain.ActivityView{Code: "finished", Label: "Færdigladet · Klar til afgang", ShortLabel: "Færdig", Tone: "emerald"}

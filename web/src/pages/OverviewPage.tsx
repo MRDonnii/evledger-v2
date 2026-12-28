@@ -130,13 +130,13 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const chargerView = state.chargers.find((c) => c.charger.active_vehicle_id === v.id) ?? state.chargers[0];
   const activeGuest = state.guest?.active ? state.guest : null;
   const guestOnCharger = Boolean(activeGuest && chargerView && activeGuest.charger_id === chargerView.charger.id);
-  const latchEngaged = (tel?.details?.charge_port_latch || "").toLowerCase() === "engaged";
+  const latchEngaged = Boolean(tel?.details?.charge_port_open) && (tel?.details?.charge_port_latch || "").toLowerCase() === "engaged";
+  const awayFromHome = tel?.is_home === false;
   const isPlugged =
     v.plugged ||
     v.charging ||
-    Boolean(tel?.details?.charge_port_open) ||
     latchEngaged ||
-    (!guestOnCharger && chargerView && !["disconnected", "unknown", "offline"].includes(chargerView.telemetry.state));
+    (!awayFromHome && !guestOnCharger && chargerView && !["disconnected", "unknown", "offline"].includes(chargerView.telemetry.state));
   const tone = TONE_MAP[view.activity.tone] ?? TONE_MAP.muted;
 
   // Kombinér rigtig telemetri med øjeblikkelig optimistisk status

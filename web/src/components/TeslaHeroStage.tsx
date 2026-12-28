@@ -163,7 +163,7 @@ export function TeslaHeroStage({
   const winFR = !!details.window_fr;
   const winRL = !!details.window_rl;
   const winRR = !!details.window_rr;
-  const latchEngaged = (details.charge_port_latch || "").toLowerCase() === "engaged";
+  const latchEngaged = Boolean(details.charge_port_open) && (details.charge_port_latch || "").toLowerCase() === "engaged";
   const effPlugged = isPlugged || isCharging || latchEngaged;
   const chargePortOpen = !!details.charge_port_open || effPlugged;
   const keeper = details.climate_keeper || "off";

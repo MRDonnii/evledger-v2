@@ -16,7 +16,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.20"
+const AppVersion = "2.0.0-beta.21"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -413,11 +413,13 @@ func (e *Engine) Tick(ctx context.Context) {
 	}
 	cwg.Wait()
 
-	// Synkronisér bilens plugged/charging fra tilknyttet live ladeboks (når bilen sover eller kun har manuel driver)
+	// Synkronisér bilens plugged/charging fra tilknyttet live ladeboks (når bilen sover, er hjemme eller kun har manuel driver)
 	for i := range vehicles {
 		v := &vehicles[i]
+		vt := vehTelems[v.ID]
+		awayFromHome := vt != nil && vt.IsHome != nil && !*vt.IsHome
 		for _, ch := range chargers {
-			if ch.ActiveVehicleID == v.ID {
+			if ch.ActiveVehicleID == v.ID && !awayFromHome {
 				ct := chargerTels[ch.ID]
 				if ct.Online {
 					switch ct.State {
@@ -874,8 +876,16 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 						if tel.IsHome == nil {
 							tel.IsHome = prev.IsHome
 						}
-						if tel.LocationName == "" {
-							tel.LocationName = prev.LocationName
+						if tel.LocationName == "" && prev.LocationName != "" {
+							moved := false
+							if tel.Latitude != nil && tel.Longitude != nil && prev.Latitude != nil && prev.Longitude != nil {
+								dLat := (*tel.Latitude - *prev.Latitude) * 111320
+								dLon := (*tel.Longitude - *prev.Longitude) * 62000
+								moved = math.Hypot(dLat, dLon) > 100
+							}
+							if !moved {
+								tel.LocationName = prev.LocationName
+							}
 						}
 						if tel.InsideTempC == nil {
 							tel.InsideTempC = prev.InsideTempC
@@ -904,6 +914,9 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 							cp.FrontDefrost = false
 							cp.RearDefrost = false
 							cp.FanStatus = 0
+							if !v.Plugged && !v.Charging {
+								cp.ChargePortOpen = false
+							}
 							cp.FleetConnected = tc.SupportsCommands()
 							tel.Details = &cp
 						}
