@@ -46,9 +46,11 @@ export function GuestChargeModal({
   const [fixedPrice, setFixedPrice] = useState<string>("2.50");
   const [autoStop, setAutoStop] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
+  const [error, setError] = useState<string>("");
 
   useEffect(() => {
     if (!open) return;
+    setError("");
     const ch =
       (initialChargerId ? chargers.find((c) => c.charger.id === initialChargerId) : undefined) ??
       chargers.find((c) => c.charger.enabled) ??
@@ -65,6 +67,7 @@ export function GuestChargeModal({
 
   const submit = async () => {
     setBusy(true);
+    setError("");
     try {
       const parsedPrice = useFixedPrice ? Number(fixedPrice.replace(",", ".")) : null;
       await api.startGuestCharge({
@@ -75,9 +78,10 @@ export function GuestChargeModal({
         price_override: parsedPrice != null && !Number.isNaN(parsedPrice) ? parsedPrice : null,
         auto_stop_on_unplug: autoStop,
       });
-      onStarted(`Gæsteladning startet for ${guestName.trim() || "Gæst"} (${amps} A)`);
+      onStarted("Gæst er slået til. Ladningen begynder, når kablet sidder i");
       onClose();
     } catch (e) {
+      setError(`Det lykkedes ikke: ${(e as Error).message}`);
       onError((e as Error).message);
     } finally {
       setBusy(false);
@@ -85,11 +89,11 @@ export function GuestChargeModal({
   };
 
   return (
-    <ModalSheet open={open} title="Start gæsteladning" onClose={onClose}>
+    <ModalSheet open={open} title="Gæst" onClose={onClose}>
       <div className="space-y-4">
         <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
-          Starter ladeboksen direkte til en gæstebil — <strong>uden</strong> at røre din egen bil eller blande forbruget ind i din bils regnskab.
-          Sessionen gemmes separat som <strong>Gæst</strong> i Regnskab.
+          Til en andens bil på din ladeboks. Din egen plan venter så længe, og gæstens forbrug gemmes for sig som{" "}
+          <strong>Gæst</strong> i Regnskab.
         </p>
 
         {/* Gæstens navn */}
@@ -100,7 +104,7 @@ export function GuestChargeModal({
             value={guestName}
             onChange={(e) => setGuestName(e.target.value)}
             placeholder="Fx Søren, Familie eller Gæst"
-            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)] text-sm min-h-[42px]"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)] text-sm min-h-[44px]"
           />
           <div className="flex flex-wrap gap-1.5">
             {QUICK_NAMES.map((n) => (
@@ -108,7 +112,7 @@ export function GuestChargeModal({
                 key={n}
                 type="button"
                 onClick={() => setGuestName(n)}
-                className={`ev-press px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                className={`ev-press min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
                   guestName === n
                     ? "bg-[var(--drive-soft)] text-[var(--drive)] border-[var(--drive)]/45"
                     : "bg-[var(--surface-2)] text-[var(--ink-muted)] border-[var(--line)]"
@@ -127,7 +131,7 @@ export function GuestChargeModal({
             <select
               value={chargerId}
               onChange={(e) => setChargerId(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)] text-sm min-h-[42px]"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)] text-sm min-h-[44px]"
             >
               {chargers.map((c) => (
                 <option key={c.charger.id} value={c.charger.id}>
@@ -163,7 +167,7 @@ export function GuestChargeModal({
                   key={a}
                   type="button"
                   onClick={() => setAmps(a)}
-                  className={`ev-press px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                  className={`ev-press min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
                     amps === a
                       ? "bg-[var(--charge)] text-white border-transparent"
                       : "bg-[var(--surface)] border-[var(--line)] text-[var(--ink-muted)]"
@@ -186,7 +190,7 @@ export function GuestChargeModal({
                   key={opt.label}
                   type="button"
                   onClick={() => setMaxKwh(opt.value)}
-                  className={`ev-press px-2.5 py-1.5 rounded-xl text-xs font-semibold border ${
+                  className={`ev-press min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border ${
                     active
                       ? "bg-[var(--charge-soft)] text-[var(--charge)] border-[var(--charge)]/45"
                       : "bg-[var(--surface-2)] text-[var(--ink-muted)] border-[var(--line)]"
@@ -209,7 +213,7 @@ export function GuestChargeModal({
             <button
               type="button"
               onClick={() => setUseFixedPrice(false)}
-              className={`ev-press py-2 px-2.5 rounded-xl text-xs font-semibold border ${
+              className={`ev-press min-h-[44px] py-2 px-2.5 rounded-xl text-xs font-semibold border ${
                 !useFixedPrice
                   ? "bg-[var(--drive-soft)] text-[var(--drive)] border-[var(--drive)]/45"
                   : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
@@ -220,7 +224,7 @@ export function GuestChargeModal({
             <button
               type="button"
               onClick={() => setUseFixedPrice(true)}
-              className={`ev-press py-2 px-2.5 rounded-xl text-xs font-semibold border ${
+              className={`ev-press min-h-[44px] py-2 px-2.5 rounded-xl text-xs font-semibold border ${
                 useFixedPrice
                   ? "bg-[var(--drive-soft)] text-[var(--drive)] border-[var(--drive)]/45"
                   : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
@@ -250,14 +254,20 @@ export function GuestChargeModal({
             onChange={(e) => setAutoStop(e.target.checked)}
             className="w-4 h-4 accent-[var(--charge)]"
           />
-          <span>Afslut automatisk Gæstemode og frigiv ladeboksen, når kablet tages ud</span>
+          <span>Slå Gæst fra, når gæstens kabel tages ud</span>
         </label>
+
+        {error && (
+          <p role="alert" className="text-xs font-semibold rounded-xl px-3.5 py-2.5 bg-[var(--danger-soft)] text-[var(--danger)]">
+            {error}
+          </p>
+        )}
 
         <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--line)]">
           <button
             type="button"
             onClick={onClose}
-            className="ev-press px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[42px]"
+            className="ev-press px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[44px]"
           >
             Annullér
           </button>
@@ -265,10 +275,10 @@ export function GuestChargeModal({
             type="button"
             disabled={busy || chargers.length === 0}
             onClick={() => void submit()}
-            className="ev-press px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--charge)] text-white min-h-[42px] inline-flex items-center gap-1.5 disabled:opacity-55"
+            className="ev-press px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--charge)] text-white min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-55"
           >
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
-            <span>{busy ? "Starter ladeboks…" : "Start gæsteladning nu"}</span>
+            <span>{busy ? "Sender…" : "Slå Gæst til"}</span>
           </button>
         </div>
       </div>
@@ -283,9 +293,12 @@ interface BannerProps {
   armedToken: number;
   stopping: boolean;
   onStopClick: () => void;
+  /** Ladeboksens statussætning fra serveren. */
+  statusText?: string;
+  error?: string;
 }
 
-export function ActiveGuestBanner({ guest, armed, armedSeconds, armedToken, stopping, onStopClick }: BannerProps) {
+export function ActiveGuestBanner({ guest, armed, armedSeconds, armedToken, stopping, onStopClick, statusText, error }: BannerProps) {
   const pct =
     guest.max_kwh && guest.max_kwh > 0
       ? Math.min(100, Math.round((guest.kwh_delivered / guest.max_kwh) * 100))
@@ -308,8 +321,8 @@ export function ActiveGuestBanner({ guest, armed, armedSeconds, armedToken, stop
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-bold truncate">
                 {guest.guest_name && guest.guest_name.toLowerCase() !== "gæst"
-                  ? `Gæsteladning · ${guest.guest_name}`
-                  : "Gæsteladning"}
+                  ? `Gæst · ${guest.guest_name}`
+                  : "Gæst"}
               </h2>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--charge-soft)] text-[var(--charge)]">
                 <span className="w-1.5 h-1.5 rounded-full bg-[var(--charge)] animate-pulse" />
@@ -321,7 +334,7 @@ export function ActiveGuestBanner({ guest, armed, armedSeconds, armedToken, stop
               {guest.price_override != null
                 ? ` · Fast ${fmtPrice(guest.price_override, guest.currency || "DKK")}`
                 : " · Følger elprisen"}
-              {guest.auto_stop_on_unplug ? " · Slutter ved frakobling" : ""}
+              {guest.auto_stop_on_unplug ? " · Slås fra, når kablet tages ud" : ""}
             </p>
           </div>
         </div>
@@ -330,7 +343,7 @@ export function ActiveGuestBanner({ guest, armed, armedSeconds, armedToken, stop
           type="button"
           disabled={stopping}
           onClick={onStopClick}
-          className={`ev-press relative overflow-hidden px-4 py-2.5 rounded-xl text-xs font-semibold min-h-[42px] inline-flex items-center gap-2 border transition-colors ${
+          className={`ev-press relative overflow-hidden px-4 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] inline-flex items-center gap-2 border transition-colors ${
             armed
               ? "ev-armed bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn)]"
               : "bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)]/40 hover:bg-[var(--danger)] hover:text-white"
@@ -343,7 +356,7 @@ export function ActiveGuestBanner({ guest, armed, armedSeconds, armedToken, stop
           ) : (
             <Square className="w-3.5 h-3.5 fill-current" />
           )}
-          <span>{stopping ? "Stopper…" : armed ? "Bekræft stop gæst" : "Stop gæsteladning"}</span>
+          <span>{stopping ? "Stopper…" : armed ? "Bekræft stop" : "Stop Gæst"}</span>
           {armed && armedSeconds > 0 && (
             <span className="px-1.5 py-0.5 rounded-full bg-[var(--warn)] text-[#090e16] text-[10px] font-extrabold tabular leading-none">
               {armedSeconds}s
@@ -357,6 +370,13 @@ export function ActiveGuestBanner({ guest, armed, armedSeconds, armedToken, stop
           )}
         </button>
       </div>
+
+      {statusText && <p className="text-sm leading-relaxed">{statusText}</p>}
+      {error && (
+        <p role="alert" className="text-xs font-semibold text-[var(--danger)]">
+          {error}
+        </p>
+      )}
 
       {/* Live nøgletal for gæstens ladning */}
       <div className="grid grid-cols-3 gap-2.5">

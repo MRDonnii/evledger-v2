@@ -21,16 +21,14 @@ import {
 } from "lucide-react";
 import {
   api,
-  type ChargeMode,
   type ChargerConfig,
-  type Circuit,
   type DashboardState,
   type User,
   type Vehicle,
 } from "../api/client";
 import { GuestChargeModal } from "../components/GuestChargeModal";
 import { ModalSheet } from "../components/ModalSheet";
-import { fmtKw, fmtKwh } from "../lib/format";
+import { fmtDayTime, fmtKw, fmtKwh } from "../lib/format";
 
 interface Props {
   state: DashboardState;
@@ -47,7 +45,6 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
   const isAdmin = user.role === "admin";
   const isWriter = isAdmin || user.role === "family";
 
-  const [circuits, setCircuits] = useState<Circuit[]>([]);
   const [editVehicle, setEditVehicle] = useState<Vehicle | null>(null);
   const [addVehicleOpen, setAddVehicleOpen] = useState(false);
   const [editCharger, setEditCharger] = useState<ChargerConfig | null>(null);
@@ -56,10 +53,6 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
   const [zaptecId, setZaptecId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cmdDone, setCmdDone] = useState<Record<string, "ok" | "err">>({});
-
-  useEffect(() => {
-    api.circuits().then(setCircuits).catch(() => {});
-  }, []);
 
   const runZaptec = async (id: string, cmd: string, label: string, value?: number) => {
     const key = `${id}:${cmd}:${value ?? ""}`;
@@ -108,7 +101,7 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
           if (confirmMsg && !window.confirm(confirmMsg)) return;
           void runZaptec(chargerId, cmd, toastLabel, value);
         }}
-        className={`ev-press px-3 py-2 rounded-xl text-xs font-semibold min-h-[38px] inline-flex items-center gap-1.5 disabled:opacity-55 ${cls}`}
+        className={`ev-press px-3 py-2 rounded-xl text-xs font-semibold min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-55 ${cls}`}
       >
         {isBusy ? (
           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -130,7 +123,7 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Biler og ladere</h1>
           <p className="text-sm text-[var(--ink-muted)]">
-            Ladebokse, Zaptec-styring, OCPP-server, bilopsætning og sundhedstjek
+            Ladebokse, biler, OCPP-server og sundhedstjek
           </p>
         </div>
         {isAdmin && (
@@ -183,13 +176,13 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                         <span>{ch.name}</span>
                         {!ch.enabled && (
                           <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--surface-2)] text-[var(--ink-muted)]">
-                            Deaktiveret
+                            Styres ikke
                           </span>
                         )}
                       </div>
                       <div className="text-xs text-[var(--ink-muted)]">
                         {ch.driver.toUpperCase()} · {tel.active_phases} faser · {Math.round(ch.min_current)}–
-                        {Math.round(ch.max_current)} A · sikring {Math.round(ch.main_fuse_a)} A
+                        {Math.round(ch.max_current)} A
                         {cv.active_vehicle_name ? ` · ${cv.active_vehicle_name}` : ""}
                       </div>
                     </div>
@@ -215,7 +208,7 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                         <button
                           type="button"
                           onClick={() => setGuestChargerId(ch.id)}
-                          className="ev-press px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--charge-soft)] text-[var(--charge)] border border-[var(--charge)]/40 min-h-[34px] inline-flex items-center gap-1"
+                          className="ev-press px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--charge-soft)] text-[var(--charge)] border border-[var(--charge)]/40 min-h-[44px] inline-flex items-center gap-1"
                         >
                           <Users className="w-3.5 h-3.5" /> Gæst
                         </button>
@@ -224,17 +217,18 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                     {isWriter && isZaptec && (
                       <button
                         type="button"
+                        aria-expanded={zaptecId === ch.id}
                         onClick={() => setZaptecId(zaptecId === ch.id ? null : ch.id)}
-                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[34px] inline-flex items-center gap-1"
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[44px] inline-flex items-center gap-1"
                       >
-                        <Sliders className="w-3.5 h-3.5" /> Zaptec
+                        <Sliders className="w-3.5 h-3.5" /> Fejlsøgning
                       </button>
                     )}
                     {isWriter && (
                       <button
                         type="button"
                         onClick={() => setEditCharger(ch)}
-                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[34px] inline-flex items-center gap-1"
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[44px] inline-flex items-center gap-1"
                       >
                         <Pencil className="w-3.5 h-3.5" /> Redigér
                       </button>
@@ -257,17 +251,15 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                   </div>
                 </div>
 
-                {cv.status_explain && <p className="text-xs text-[var(--ink-muted)]">{cv.status_explain}</p>}
+                {(cv.status?.text || cv.status_explain) && (
+                  <p className="text-sm leading-relaxed">{cv.status?.text || cv.status_explain}</p>
+                )}
 
                 {/* Zaptec værktøjspanelet */}
                 {isWriter && isZaptec && zaptecId === ch.id && (
                   <div className="ev-subpanel p-3.5 space-y-2.5">
-                    <div className="text-xs font-semibold text-[var(--ink-muted)]">Zaptec direkte styring</div>
+                    <div className="text-xs font-semibold text-[var(--ink-muted)]">Fejlsøgning (Zaptec)</div>
                     <div className="flex flex-wrap gap-2">
-                      {renderZaptecBtn(ch.id, "resume", "Start / Genoptag", "Genoptager ladning", "bg-[var(--charge-soft)] text-[var(--charge)]")}
-                      {renderZaptecBtn(ch.id, "stop", "Stop / Pause", "Stopper ladning", "bg-[var(--warn-soft)] text-[var(--warn)]")}
-                      {renderZaptecBtn(ch.id, "authorize", "Autorisér", "Autoriserer boks", "bg-[var(--surface)] border border-[var(--line)]")}
-                      {renderZaptecBtn(ch.id, "deauthorize", "Afslut session", "Afslutter session", "bg-[var(--surface)] border border-[var(--line)]")}
                       {renderZaptecBtn(ch.id, "set_phases", "1 fase", "Skifter til 1 fase", "bg-[var(--surface)] border border-[var(--line)]", 1)}
                       {renderZaptecBtn(ch.id, "set_phases", "3 faser", "Skifter til 3 faser", "bg-[var(--surface)] border border-[var(--line)]", 3)}
                       {renderZaptecBtn(
@@ -326,13 +318,14 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                       <span className="truncate">{v.name}</span>
                     </div>
                     <div className="text-xs text-[var(--ink-muted)] mt-0.5">
-                      {v.model_name || v.model_key} ({v.chemistry.toUpperCase()}) · {v.capacity_kwh} kWh · {vv.activity.label}
+                      {v.model_name || v.model_key} ({v.chemistry.toUpperCase()}) · {v.capacity_kwh} kWh
                     </div>
                     <div className="text-[11px] text-[var(--ink-faint)] mt-1 tabular">
-                      Mål {Math.round(vv.effective_target_soc)}% · Klar {v.ready_by} · Prisloft {v.price_cap.toFixed(2).replace(".", ",")} kr ·{" "}
-                      {fmtKw(vv.plan_power_kw)}
+                      Mål {Math.round(vv.effective_target_soc)} % · Klar senest{" "}
+                      {vv.deadline ? fmtDayTime(vv.deadline) : v.ready_by} · {fmtKw(vv.plan_power_kw)}
                       {vv.plan_power_learned ? " (lært)" : ""}
                     </div>
+                    <p className="text-xs mt-1.5 leading-relaxed">{vv.status?.text || vv.activity.label}</p>
                   </button>
                   <div className="text-2xl font-bold tabular text-[var(--charge)] shrink-0">
                     {v.soc != null ? `${Math.round(v.soc)}%` : "–"}
@@ -344,7 +337,7 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                     <button
                       type="button"
                       onClick={() => setEditVehicle(v)}
-                      className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[36px] inline-flex items-center gap-1.5"
+                      className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[44px] inline-flex items-center gap-1.5"
                     >
                       <Pencil className="w-3.5 h-3.5" /> Indstillinger
                     </button>
@@ -363,14 +356,14 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                           setBusyId(null);
                         }
                       }}
-                      className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[36px] inline-flex items-center gap-1.5"
+                      className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-2)] border border-[var(--line)] min-h-[44px] inline-flex items-center gap-1.5"
                     >
                       <RefreshCw className="w-3.5 h-3.5" /> Opdatér nu
                     </button>
                     <button
                       type="button"
                       onClick={() => onSelectVehicle(v.id)}
-                      className="ml-auto px-3 py-1.5 rounded-xl text-xs font-semibold text-[var(--drive)] bg-[var(--drive-soft)] min-h-[36px]"
+                      className="ml-auto px-3 py-1.5 rounded-xl text-xs font-semibold text-[var(--drive)] bg-[var(--drive-soft)] min-h-[44px]"
                     >
                       Åbn overblik
                     </button>
@@ -450,7 +443,6 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
         <ChargerEditModal
           charger={editCharger}
           vehicles={state.vehicles.map((v) => v.vehicle)}
-          circuits={circuits}
           isAdmin={isAdmin}
           onClose={() => setEditCharger(null)}
           onSaved={() => {
@@ -464,7 +456,6 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
       {addChargerOpen && (
         <AddChargerModal
           vehicles={state.vehicles.map((v) => v.vehicle)}
-          circuits={circuits}
           onClose={() => setAddChargerOpen(false)}
           onCreated={() => {
             setAddChargerOpen(false);
@@ -505,17 +496,6 @@ function VehicleEditModal({
   const [modelKey, setModelKey] = useState(vehicle.model_key || "");
   const [capacity, setCapacity] = useState(String(vehicle.capacity_kwh));
   const [chemistry, setChemistry] = useState(vehicle.chemistry || "nmc");
-  const [lfpDays, setLfpDays] = useState(String(vehicle.lfp_calibration_days ?? 14));
-  const [chargeMode, setChargeMode] = useState<ChargeMode>(vehicle.charge_mode);
-  const [defaultMode, setDefaultMode] = useState(vehicle.default_charge_mode || "");
-  const [planStrategy, setPlanStrategy] = useState(vehicle.plan_strategy || "daily");
-  const [targetSoc, setTargetSoc] = useState(String(Math.round(vehicle.target_soc)));
-  const [minSoc, setMinSoc] = useState(String(Math.round(vehicle.min_soc)));
-  const [readyBy, setReadyBy] = useState(vehicle.ready_by || "07:00");
-  const [priceCap, setPriceCap] = useState(String(vehicle.price_cap ?? 2.0));
-  const [cheapLimit, setCheapLimit] = useState(vehicle.cheap_price_limit != null ? String(vehicle.cheap_price_limit) : "");
-  const [bonusSoc, setBonusSoc] = useState(String(Math.round(vehicle.bonus_soc || 90)));
-  const [priority, setPriority] = useState(String(vehicle.priority || 1));
   const [rfid, setRfid] = useState(vehicle.rfid_tag || "");
   const [vin, setVin] = useState(vehicle.vin || "");
   const [apiDriver, setApiDriver] = useState(vehicle.api_driver || "manual");
@@ -523,9 +503,6 @@ function VehicleEditModal({
   const [rangeEntity, setRangeEntity] = useState(haInit.range_entity || "");
   const [pluggedEntity, setPluggedEntity] = useState(haInit.plugged_entity || "");
   const [chargingEntity, setChargingEntity] = useState(haInit.charging_entity || "");
-  const [nMorn, setNMorn] = useState(vehicle.notify_morning_receipt !== false);
-  const [nEve, setNEve] = useState(vehicle.notify_evening_warning !== false);
-  const [nCheap, setNCheap] = useState(vehicle.notify_cheap_fill !== false);
   const [saving, setSaving] = useState(false);
 
   const save = async () => {
@@ -543,30 +520,11 @@ function VehicleEditModal({
         model_key: modelKey.trim(),
         capacity_kwh: Number(capacity) || 60,
         chemistry,
-        lfp_calibration_days: Number(lfpDays) || 0,
-        charge_mode: chargeMode,
-        default_charge_mode: defaultMode,
-        plan_strategy: planStrategy,
-        target_soc: Number(targetSoc) || 80,
-        min_soc: Number(minSoc) || 20,
-        ready_by: readyBy,
-        price_cap: Number(priceCap) || 2.0,
-        bonus_soc: Number(bonusSoc) || 90,
-        priority: Number(priority) || 1,
         rfid_tag: rfid.trim(),
         vin: vin.trim(),
         api_driver: apiDriver,
         ha_config: haCfg,
-        notify_morning_receipt: nMorn,
-        notify_evening_warning: nEve,
-        notify_cheap_fill: nCheap,
       };
-      if (cheapLimit.trim() === "") {
-        body.clear_cheap_price_limit = true;
-      } else {
-        body.cheap_price_limit = Number(cheapLimit.replace(",", "."));
-      }
-
       await api.patchVehicle(vehicle.id, body);
       onToast(`${name} opdateret`);
       onSaved();
@@ -600,66 +558,6 @@ function VehicleEditModal({
               <option value="nca">NCA (80 % til daglig)</option>
             </select>
           </Field>
-          {chemistry === "lfp" && (
-            <Field label="LFP 100 %-kalibrering (dage, 0=fra)">
-              <input className={INPUT_CLS} type="number" min={0} max={90} value={lfpDays} onChange={(e) => setLfpDays(e.target.value)} />
-            </Field>
-          )}
-        </div>
-
-        <div className="pt-2 border-t border-[var(--line)] space-y-3">
-          <div className="text-xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">Ladestyring</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Aktiv ladetilstand">
-              <select className={INPUT_CLS} value={chargeMode} onChange={(e) => setChargeMode(e.target.value as ChargeMode)}>
-                <option value="smart">Smart (billigste timer)</option>
-                <option value="solar_cheapest">Sol + billigst</option>
-                <option value="solar">Kun solceller</option>
-                <option value="price_cap">Prisloft</option>
-                <option value="now">Lad nu</option>
-                <option value="pause">Pause</option>
-                <option value="off">Fra</option>
-                <option value="manual">Manuel</option>
-              </select>
-            </Field>
-            <Field label="Fast standardtilstand">
-              <select className={INPUT_CLS} value={defaultMode} onChange={(e) => setDefaultMode(e.target.value)}>
-                <option value="">Ingen (behold valgt)</option>
-                <option value="smart">Smart</option>
-                <option value="solar_cheapest">Sol + billigst</option>
-                <option value="solar">Kun sol</option>
-                <option value="price_cap">Prisloft</option>
-              </select>
-            </Field>
-            <Field label="Lade-strategi">
-              <select className={INPUT_CLS} value={planStrategy} onChange={(e) => setPlanStrategy(e.target.value)}>
-                <option value="daily">Hver nat</option>
-                <option value="week_safe">Uge · Tryg</option>
-                <option value="week_cheapest">Uge · Billigst</option>
-              </select>
-            </Field>
-            <Field label="Klar senest">
-              <input className={INPUT_CLS} type="time" value={readyBy} onChange={(e) => setReadyBy(e.target.value)} />
-            </Field>
-            <Field label="Mål-SoC (%)">
-              <input className={INPUT_CLS} type="number" min={20} max={100} value={targetSoc} onChange={(e) => setTargetSoc(e.target.value)} />
-            </Field>
-            <Field label="Nød-minimum SoC (%)">
-              <input className={INPUT_CLS} type="number" min={5} max={80} value={minSoc} onChange={(e) => setMinSoc(e.target.value)} />
-            </Field>
-            <Field label="Prisloft (kr/kWh)">
-              <input className={INPUT_CLS} type="number" step="0.05" value={priceCap} onChange={(e) => setPriceCap(e.target.value)} />
-            </Field>
-            <Field label="Lad altid under pris (kr, tom=fra)">
-              <input className={INPUT_CLS} type="text" placeholder="fx 0.80" value={cheapLimit} onChange={(e) => setCheapLimit(e.target.value)} />
-            </Field>
-            <Field label="Bonus-SoC ved ekstra billig strøm (%)">
-              <input className={INPUT_CLS} type="number" min={50} max={100} value={bonusSoc} onChange={(e) => setBonusSoc(e.target.value)} />
-            </Field>
-            <Field label="Prioritet (1 = højest)">
-              <input className={INPUT_CLS} type="number" min={1} max={10} value={priority} onChange={(e) => setPriority(e.target.value)} />
-            </Field>
-          </div>
         </div>
 
         <div className="pt-2 border-t border-[var(--line)] space-y-3">
@@ -692,13 +590,6 @@ function VehicleEditModal({
               <input className={INPUT_CLS} placeholder="binary_sensor.min_bil_charging" value={chargingEntity} onChange={(e) => setChargingEntity(e.target.value)} />
             </Field>
           </div>
-        </div>
-
-        <div className="pt-2 border-t border-[var(--line)] space-y-2">
-          <div className="text-xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">Beskeder for denne bil</div>
-          <CheckRow label="Morgenkvittering når bilen er færdigladet" checked={nMorn} onChange={setNMorn} />
-          <CheckRow label="Aftenadvarsel hvis bilen mangler kabel ved lavt batteri" checked={nEve} onChange={setNEve} />
-          <CheckRow label="Forslag om billig opfyldning" checked={nCheap} onChange={setNCheap} />
         </div>
 
         {isAdmin && <VehicleModel3DSetting vehicleId={vehicle.id} onToast={onToast} />}
@@ -898,7 +789,6 @@ function AddVehicleModal({
 function ChargerEditModal({
   charger,
   vehicles,
-  circuits,
   isAdmin,
   onClose,
   onSaved,
@@ -906,7 +796,6 @@ function ChargerEditModal({
 }: {
   charger: ChargerConfig;
   vehicles: Vehicle[];
-  circuits: Circuit[];
   isAdmin: boolean;
   onClose: () => void;
   onSaved: () => void;
@@ -917,10 +806,7 @@ function ChargerEditModal({
   const [maxA, setMaxA] = useState(String(charger.max_current));
   const [minA, setMinA] = useState(String(charger.min_current));
   const [phases, setPhases] = useState(String(charger.phases));
-  const [phaseSwitch, setPhaseSwitch] = useState(charger.supports_phase_switch);
-  const [mainFuse, setMainFuse] = useState(String(charger.main_fuse_a));
   const [activeVehicleId, setActiveVehicleId] = useState(charger.active_vehicle_id || "");
-  const [circuitId, setCircuitId] = useState(charger.circuit_id || "");
   const [enabled, setEnabled] = useState(charger.enabled);
   const [zapUser, setZapUser] = useState("");
   const [zapPass, setZapPass] = useState("");
@@ -943,10 +829,7 @@ function ChargerEditModal({
         max_current: Number(maxA) || 16,
         min_current: Number(minA) || 6,
         phases: Number(phases) || 3,
-        supports_phase_switch: phaseSwitch,
-        main_fuse_a: Number(mainFuse) || 25,
         active_vehicle_id: activeVehicleId,
-        circuit_id: circuitId,
         enabled,
         ...(Object.keys(cfg).length > 0 ? { config: cfg } : {}),
       });
@@ -987,12 +870,9 @@ function ChargerEditModal({
               <option value="1">1 fase</option>
             </select>
           </Field>
-          <Field label="Hovedsikring (A)">
-            <input className={INPUT_CLS} type="number" min={10} max={200} value={mainFuse} onChange={(e) => setMainFuse(e.target.value)} />
-          </Field>
           <Field label="Aktiv bil på ladeboksen">
             <select className={INPUT_CLS} value={activeVehicleId} onChange={(e) => setActiveVehicleId(e.target.value)}>
-              <option value="">Automatisk</option>
+              <option value="">{vehicles.length > 1 ? "Ingen valgt – styres ikke" : "Automatisk"}</option>
               {vehicles.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.name}
@@ -1000,20 +880,9 @@ function ChargerEditModal({
               ))}
             </select>
           </Field>
-          <Field label="Sikringsgruppe">
-            <select className={INPUT_CLS} value={circuitId} onChange={(e) => setCircuitId(e.target.value)}>
-              <option value="">Ingen</option>
-              {circuits.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.max_current_a} A)
-                </option>
-              ))}
-            </select>
-          </Field>
         </div>
 
-        <CheckRow label="Understøtter automatisk 1P↔3P faseskift" checked={phaseSwitch} onChange={setPhaseSwitch} />
-        <CheckRow label="Ladeboks aktiveret" checked={enabled} onChange={setEnabled} />
+        <CheckRow label="EV Ledger styrer laderen" checked={enabled} onChange={setEnabled} />
 
         {driver === "zaptec" && (
           <div className="pt-2 border-t border-[var(--line)] space-y-2.5">
@@ -1075,13 +944,11 @@ function ChargerEditModal({
 
 function AddChargerModal({
   vehicles,
-  circuits,
   onClose,
   onCreated,
   onToast,
 }: {
   vehicles: Vehicle[];
-  circuits: Circuit[];
   onClose: () => void;
   onCreated: () => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -1089,9 +956,7 @@ function AddChargerModal({
   const [name, setName] = useState("");
   const [driver, setDriver] = useState("ocpp");
   const [maxA, setMaxA] = useState("16");
-  const [mainFuse, setMainFuse] = useState("25");
   const [activeVehicleId, setActiveVehicleId] = useState(vehicles[0]?.id || "");
-  const [circuitId, setCircuitId] = useState("");
   const [hostOrId, setHostOrId] = useState("");
   const [zapUser, setZapUser] = useState("");
   const [zapPass, setZapPass] = useState("");
@@ -1112,17 +977,12 @@ function AddChargerModal({
             <option value="simulator">Simulator</option>
           </select>
         </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Maks. strøm (A)">
-            <input className={INPUT_CLS} type="number" min={6} max={32} value={maxA} onChange={(e) => setMaxA(e.target.value)} />
-          </Field>
-          <Field label="Hovedsikring (A)">
-            <input className={INPUT_CLS} type="number" min={10} max={200} value={mainFuse} onChange={(e) => setMainFuse(e.target.value)} />
-          </Field>
-        </div>
+        <Field label="Maks. strøm (A)">
+          <input className={INPUT_CLS} type="number" min={6} max={32} value={maxA} onChange={(e) => setMaxA(e.target.value)} />
+        </Field>
         <Field label="Aktiv bil">
           <select className={INPUT_CLS} value={activeVehicleId} onChange={(e) => setActiveVehicleId(e.target.value)}>
-            <option value="">Automatisk</option>
+            <option value="">{vehicles.length > 1 ? "Ingen valgt – styres ikke" : "Automatisk"}</option>
             {vehicles.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.name}
@@ -1130,18 +990,6 @@ function AddChargerModal({
             ))}
           </select>
         </Field>
-        {circuits.length > 0 && (
-          <Field label="Sikringsgruppe">
-            <select className={INPUT_CLS} value={circuitId} onChange={(e) => setCircuitId(e.target.value)}>
-              <option value="">Ingen</option>
-              {circuits.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.max_current_a} A)
-                </option>
-              ))}
-            </select>
-          </Field>
-        )}
         {driver === "zaptec" ? (
           <>
             <Field label="Zaptec Charger ID">
@@ -1184,9 +1032,7 @@ function AddChargerModal({
                 max_current: Number(maxA) || 16,
                 min_current: 6,
                 phases: 3,
-                main_fuse_a: Number(mainFuse) || 25,
                 active_vehicle_id: activeVehicleId,
-                circuit_id: circuitId,
                 config,
               });
               onToast(`Ladeboks "${name}" oprettet`);

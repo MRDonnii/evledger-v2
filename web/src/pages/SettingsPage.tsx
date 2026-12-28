@@ -25,7 +25,6 @@ import {
   api,
   type APIKey,
   type BackupFile,
-  type Circuit,
   type DashboardState,
   type RemoteAccessStatus,
   type SelftestResult,
@@ -36,6 +35,8 @@ import {
 import { ModalSheet } from "../components/ModalSheet";
 
 interface Props {
+  /** Åbn direkte på ugeplanen for denne bil */
+  weekPlanFor?: string | null;
   state: DashboardState;
   user: User;
   theme: "dark" | "light";
@@ -51,27 +52,11 @@ const INPUT_CLS =
   "w-full px-3.5 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)] text-sm min-h-[42px]";
 
 const DAY_LABELS = ["Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag"];
-const DAY_SHORT = ["Man", "Tir", "Ons", "Tor", "Fre", "Lør", "Søn"];
 
 interface DayPlan {
   enabled: boolean;
   ready_by: string;
   target_soc: number;
-}
-
-interface CommuteConfig {
-  enabled?: boolean;
-  home_label?: string;
-  home_address?: string;
-  dest_label?: string;
-  dest_address?: string;
-  round_trip_km?: number;
-  wh_per_km?: number;
-  comfort_soc?: number;
-  preheat_enabled?: boolean;
-  rotation_mode?: string;
-  days?: number[];
-  [key: string]: unknown;
 }
 
 function asBool(v: string | undefined, fallback = false): boolean {
@@ -85,9 +70,9 @@ function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRefresh, onLogout }: Props) {
+export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, onToast, onRefresh, onLogout }: Props) {
   const isAdmin = user.role === "admin";
-  const [sub, setSub] = useState<SubTab>(isAdmin ? "prices" : "system");
+  const [sub, setSub] = useState<SubTab>(isAdmin ? (weekPlanFor != null ? "schedule" : "prices") : "system");
 
   // Globale indstillinger fra DB
   const [s, setS] = useState<Record<string, string>>({});
@@ -100,15 +85,10 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
   const [companyFilter, setCompanyFilter] = useState("");
 
   // Ugeplan & Pendling pr. bil
-  const [schedVehId, setSchedVehId] = useState(state.vehicles[0]?.vehicle.id || "");
+  const [schedVehId, setSchedVehId] = useState(weekPlanFor || state.vehicles[0]?.vehicle.id || "");
   const [wpEnabled, setWpEnabled] = useState(false);
   const [wpDays, setWpDays] = useState<Record<string, DayPlan>>({});
-  const [commute, setCommute] = useState<CommuteConfig>({});
-
-  // Sikringsgrupper, Solceller, Selvtjek, Dry-Run modal
-  const [circuits, setCircuits] = useState<Circuit[]>([]);
-  const [newCirName, setNewCirName] = useState("");
-  const [newCirAmps, setNewCirAmps] = useState("25");
+  // Solceller, Selvtjek, Prøvekørsel
   const [solarSites, setSolarSites] = useState<SolarSite[]>([]);
   const [newSolName, setNewSolName] = useState("");
   const [newSolDriver, setNewSolDriver] = useState("shelly_3em");
@@ -144,10 +124,9 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
       return;
     }
     try {
-      const [settings, apiKeys, cirs, sols, usrs, bks, rem] = await Promise.all([
+      const [settings, apiKeys, sols, usrs, bks, rem] = await Promise.all([
         api.settings().catch(() => ({})),
         api.apiKeys().catch(() => []),
-        api.circuits().catch(() => []),
         api.solarSites().catch(() => []),
         api.users().catch(() => []),
         api.backupList().catch(() => []),
@@ -155,7 +134,6 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
       ]);
       setS(settings);
       setKeys(apiKeys);
-      setCircuits(cirs);
       setSolarSites(sols);
       setUsers(usrs);
       setBackups(bks);
@@ -169,7 +147,7 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
     void loadAll();
   }, [loadAll]);
 
-  // Synk ugeplan + pendling når valgt bil ændres
+  // Synk ugeplan når valgt bil ændres
   const activeSchedVehicle = useMemo(
     () => state.vehicles.find((vv) => vv.vehicle.id === schedVehId)?.vehicle ?? state.vehicles[0]?.vehicle,
     [state.vehicles, schedVehId],
@@ -196,25 +174,6 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
       };
     }
     setWpDays(normalized);
-
-    let parsedCm: CommuteConfig = {};
-    try {
-      parsedCm = JSON.parse(activeSchedVehicle.commute_config_json || "{}") as CommuteConfig;
-    } catch {
-      parsedCm = {};
-    }
-    setCommute({
-      enabled: Boolean(parsedCm.enabled),
-      home_label: parsedCm.home_label || parsedCm.home_address || "",
-      dest_label: parsedCm.dest_label || parsedCm.dest_address || "",
-      round_trip_km: parsedCm.round_trip_km ?? 50,
-      wh_per_km: parsedCm.wh_per_km ?? 175,
-      comfort_soc: parsedCm.comfort_soc ?? 35,
-      preheat_enabled: Boolean(parsedCm.preheat_enabled),
-      rotation_mode: parsedCm.rotation_mode || "auto_week",
-      days: Array.isArray(parsedCm.days) ? parsedCm.days : [0, 1, 2, 3, 4],
-      ...parsedCm,
-    });
   }, [activeSchedVehicle]);
 
   const setField = (key: string, val: string) => setS((prev) => ({ ...prev, [key]: val }));
@@ -238,18 +197,18 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
       setConfirmLiveOpen(true);
       return;
     }
-    await savePatch({ dry_run: true }, "Prøvekørsel (Dry-Run) aktiveret");
+    await savePatch({ dry_run: true }, "Prøvekørsel er slået til");
   };
 
   const confirmGoLive = async () => {
     setConfirmLiveOpen(false);
-    await savePatch({ dry_run: false }, "Live styring aktiveret i EV Ledger v2");
+    await savePatch({ dry_run: false }, "Rigtig styring er slået til");
   };
 
   const tabs: { id: SubTab; label: string; icon: typeof Zap; adminOnly?: boolean }[] = [
     { id: "prices", label: "Elpriser", icon: Zap, adminOnly: true },
-    { id: "schedule", label: "Ugeplan & Pendling", icon: Calendar, adminOnly: true },
-    { id: "control", label: "Styring & Sikringer", icon: Sliders, adminOnly: true },
+    { id: "schedule", label: "Ugeplan", icon: Calendar, adminOnly: true },
+    { id: "control", label: "Styring & sol", icon: Sliders, adminOnly: true },
     { id: "economy", label: "Økonomi & Beskeder", icon: Coins, adminOnly: true },
     { id: "ha", label: "HA & API", icon: Home, adminOnly: true },
     { id: "users", label: "Brugere & Sikkerhed", icon: Users, adminOnly: true },
@@ -292,7 +251,7 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Indstillinger</h1>
         <p className="text-sm text-[var(--ink-muted)]">
-          Alle indstillinger for elpriser, ugeplan, pendling, styring, sikringer, økonomi, HA, brugere og backup
+          Alle indstillinger for elpriser, ugeplan, styring, økonomi, HA, brugere og backup
         </p>
       </div>
 
@@ -537,12 +496,12 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
             </button>
           </section>
 
-          {/* Plan-sammenlægning & Billig opfyldning */}
+          {/* Plan-sammenlægning */}
           <section className="ev-panel p-4 sm:p-5 space-y-4">
             <div>
-              <h2 className="text-base font-semibold">Ladeplan-stabilitet & Billig opfyldning</h2>
+              <h2 className="text-base font-semibold">Ladeplan-stabilitet</h2>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                Undgå korte stop/start i ladeplanen og bestem hvornår Lade-assistenten foreslår ekstra opfyldning.
+                Undgå korte stop og start i ladeplanen.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -580,22 +539,6 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
                   onChange={(e) => setField("plan_keep_min_pct", e.target.value)}
                 />
               </Field>
-              <Field label="Billig opfyldning · min. besparelse (kr)">
-                <input
-                  className={INPUT_CLS}
-                  type="number"
-                  value={s.cheap_fill_min_kr || "10"}
-                  onChange={(e) => setField("cheap_fill_min_kr", e.target.value)}
-                />
-              </Field>
-              <Field label="Billig opfyldning · min. besparelse (%)">
-                <input
-                  className={INPUT_CLS}
-                  type="number"
-                  value={s.cheap_fill_min_pct || "20"}
-                  onChange={(e) => setField("cheap_fill_min_pct", e.target.value)}
-                />
-              </Field>
             </div>
             <button
               type="button"
@@ -607,8 +550,6 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
                     plan_merge_max_kr: s.plan_merge_max_kr || "10",
                     plan_keep_min_kr: s.plan_keep_min_kr || "0.50",
                     plan_keep_min_pct: s.plan_keep_min_pct || "2",
-                    cheap_fill_min_kr: s.cheap_fill_min_kr || "10",
-                    cheap_fill_min_pct: s.cheap_fill_min_pct || "20",
                   },
                   "Planregler gemt",
                 )
@@ -744,134 +685,6 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
                   Gem ugeplan
                 </button>
               </section>
-
-              {/* Daglig pendling & Lade-rådgiver */}
-              <section className="ev-panel p-4 sm:p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold">Daglig pendling & Lade-rådgiver</h2>
-                    <p className="text-xs text-[var(--ink-muted)]">
-                      Bruges til at beregne hvor mange dage bilen kan vente på billigere strøm.
-                    </p>
-                  </div>
-                  <label className="inline-flex items-center gap-2 text-sm font-semibold cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(commute.enabled)}
-                      onChange={(e) => setCommute((c) => ({ ...c, enabled: e.target.checked }))}
-                      className="w-4 h-4 accent-[var(--charge)]"
-                    />
-                    Aktivér pendling
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Field label="Hjemmeadresse / start">
-                    <input
-                      className={INPUT_CLS}
-                      value={String(commute.home_label || "")}
-                      onChange={(e) => setCommute((c) => ({ ...c, home_label: e.target.value, home_address: e.target.value }))}
-                    />
-                  </Field>
-                  <Field label="Destination (arbejde m.m.)">
-                    <input
-                      className={INPUT_CLS}
-                      value={String(commute.dest_label || "")}
-                      onChange={(e) => setCommute((c) => ({ ...c, dest_label: e.target.value, dest_address: e.target.value }))}
-                    />
-                  </Field>
-                  <Field label="Daglig strækning tur/retur (km)">
-                    <input
-                      className={INPUT_CLS}
-                      type="number"
-                      step="1"
-                      value={String(commute.round_trip_km ?? 50)}
-                      onChange={(e) => setCommute((c) => ({ ...c, round_trip_km: Number(e.target.value) || 0 }))}
-                    />
-                  </Field>
-                  <Field label="Basis-forbrug ved 18 °C (Wh/km)">
-                    <input
-                      className={INPUT_CLS}
-                      type="number"
-                      value={String(commute.wh_per_km ?? 175)}
-                      onChange={(e) => setCommute((c) => ({ ...c, wh_per_km: Number(e.target.value) || 175 }))}
-                    />
-                  </Field>
-                  <Field label="Tryg komfort-buffer (%)">
-                    <input
-                      className={INPUT_CLS}
-                      type="number"
-                      min={15}
-                      max={60}
-                      value={String(commute.comfort_soc ?? 35)}
-                      onChange={(e) => setCommute((c) => ({ ...c, comfort_soc: Number(e.target.value) || 35 }))}
-                    />
-                  </Field>
-                  <Field label="Rotation mellem planer">
-                    <select
-                      className={INPUT_CLS}
-                      value={String(commute.rotation_mode || "auto_week")}
-                      onChange={(e) => setCommute((c) => ({ ...c, rotation_mode: e.target.value }))}
-                    >
-                      <option value="auto_week">Automatisk (lige / ulige uger)</option>
-                      <option value="manual">Manuel</option>
-                    </select>
-                  </Field>
-                </div>
-
-                <div className="space-y-1.5">
-                  <span className="block text-xs font-medium text-[var(--ink-muted)]">Kørselsdage</span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {DAY_SHORT.map((lbl, idx) => {
-                      const days = Array.isArray(commute.days) ? commute.days : [];
-                      const on = days.includes(idx);
-                      return (
-                        <button
-                          key={lbl}
-                          type="button"
-                          onClick={() => {
-                            const next = on ? days.filter((d) => d !== idx) : [...days, idx].sort((a, b) => a - b);
-                            setCommute((c) => ({ ...c, days: next }));
-                          }}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold border min-h-[36px] ${
-                            on
-                              ? "bg-[var(--drive-soft)] border-[var(--drive)] text-[var(--drive)]"
-                              : "bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-muted)]"
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <ToggleRow
-                  label="Indregn kabine- og batteriforvarmning ved frost (< 7 °C)"
-                  checked={Boolean(commute.preheat_enabled)}
-                  onChange={(v) => setCommute((c) => ({ ...c, preheat_enabled: v }))}
-                />
-
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={async () => {
-                    setSaving(true);
-                    try {
-                      await api.patchVehicle(activeSchedVehicle.id, { commute_config: commute });
-                      onToast(`Pendleropsætning gemt for ${activeSchedVehicle.name}`);
-                      onRefresh();
-                    } catch (e) {
-                      onToast((e as Error).message, true);
-                    } finally {
-                      setSaving(false);
-                    }
-                  }}
-                  className="px-5 py-2.5 rounded-xl text-sm font-semibold bg-[var(--charge)] text-white min-h-[42px]"
-                >
-                  Gem pendleropsætning
-                </button>
-              </section>
             </>
           )}
         </div>
@@ -880,178 +693,34 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
       {/* 3. STYRING, SIKRINGER & SOLCELLER */}
       {sub === "control" && isAdmin && (
         <div className="space-y-4">
-          {/* Dry-Run */}
+          {/* Prøvekørsel */}
           <section className="ev-panel p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold">Prøvekørsel (Dry-Run)</h2>
+              <h2 className="text-base font-semibold">Prøvekørsel</h2>
               <p className="text-xs text-[var(--ink-muted)] max-w-xl mt-0.5 leading-relaxed">
-                Mens prøvekørsel er slået til, beregner EV Ledger v2 alle ladeplaner og logger sine beslutninger, men sender
-                ingen kommandoer til ladeboks eller bil.
+                Mens prøvekørsel er slået til, viser EV Ledger kun, hvad den ville gøre, og sender
+                intet til ladeboks eller bil.
               </p>
             </div>
             <button
               type="button"
               onClick={() => void toggleDryRun(!state.dry_run)}
-              className="px-4 py-2.5 rounded-xl text-xs font-semibold min-h-[42px]"
+              className="px-4 py-2.5 rounded-xl text-xs font-semibold min-h-[44px]"
               style={{
                 background: state.dry_run ? "var(--warn-soft)" : "var(--charge-soft)",
                 color: state.dry_run ? "var(--warn)" : "var(--charge)",
               }}
             >
-              {state.dry_run ? "Prøvekørsel aktiv · Skift til live" : "Live styring aktiv · Slå prøvekørsel til"}
+              {state.dry_run ? "Prøvekørsel er til – slå rigtig styring til" : "Styrer rigtigt – slå prøvekørsel til"}
             </button>
-          </section>
-
-          {/* Faseskift, sikring, fejl & sol */}
-          <section className="ev-panel p-4 sm:p-5 space-y-4">
-            <h2 className="text-base font-semibold">Faseskift, hovedsikring, sol & OCPP</h2>
-            <div className="space-y-1">
-              <ToggleRow
-                label="Automatisk 1P ↔ 3P faseskift"
-                checked={asBool(s.phase_switch_enabled, true)}
-                onChange={(v) => setField("phase_switch_enabled", v ? "1" : "0")}
-              />
-              <ToggleRow
-                label="Beskyt hovedsikringen (sænk automatisk strøm ved høj huslast)"
-                checked={asBool(s.fuse_protection_enabled, false)}
-                onChange={(v) => setField("fuse_protection_enabled", v ? "1" : "0")}
-              />
-              <ToggleRow
-                label="Genstart ladeboks automatisk ved laderfejl (højst 1 gang pr. tilslutning)"
-                checked={asBool(s.auto_restart_charger_fault, false)}
-                onChange={(v) => setField("auto_restart_charger_fault", v ? "1" : "0")}
-              />
-              <ToggleRow
-                label="Lås husbatteri mod afladning under netladning"
-                checked={asBool(s.battery_grid_lock, false)}
-                onChange={(v) => setField("battery_grid_lock", v ? "1" : "0")}
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Faseskift-forsinkelse (sekunder)">
-                <input
-                  className={INPUT_CLS}
-                  type="number"
-                  min={30}
-                  max={900}
-                  value={s.phase_switch_delay_s || "180"}
-                  onChange={(e) => setField("phase_switch_delay_s", e.target.value)}
-                />
-              </Field>
-              <Field label="Skybuffer ved solladning (sekunder)">
-                <input
-                  className={INPUT_CLS}
-                  type="number"
-                  min={0}
-                  max={600}
-                  value={s.solar_cloud_buffer_s || "180"}
-                  onChange={(e) => setField("solar_cloud_buffer_s", e.target.value)}
-                />
-              </Field>
-              <Field label="OCPP-Proxy cloud-spejling (WebSocket URL, valgfri)">
-                <input
-                  className={INPUT_CLS}
-                  placeholder="wss://..."
-                  value={s.ocpp_upstream_url || ""}
-                  onChange={(e) => setField("ocpp_upstream_url", e.target.value)}
-                />
-              </Field>
-              <Field label="Aktiv OCPP-port (container-env)">
-                <input className={INPUT_CLS} value={String(state.ocpp_port)} disabled />
-              </Field>
-            </div>
-
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() =>
-                void savePatch(
-                  {
-                    phase_switch_enabled: asBool(s.phase_switch_enabled, true),
-                    phase_switch_delay_s: s.phase_switch_delay_s || "180",
-                    fuse_protection_enabled: asBool(s.fuse_protection_enabled, false),
-                    auto_restart_charger_fault: asBool(s.auto_restart_charger_fault, false),
-                    battery_grid_lock: asBool(s.battery_grid_lock, false),
-                    solar_cloud_buffer_s: s.solar_cloud_buffer_s || "180",
-                    ocpp_upstream_url: s.ocpp_upstream_url || "",
-                  },
-                  "Styringsindstillinger gemt",
-                )
-              }
-              className="px-5 py-2.5 rounded-xl text-sm font-semibold bg-[var(--charge)] text-white min-h-[42px]"
-            >
-              Gem styring
-            </button>
-          </section>
-
-          {/* Sikringsgrupper */}
-          <section className="ev-panel p-4 sm:p-5 space-y-3">
-            <h2 className="text-base font-semibold">Sikringsgrupper (lastbalancering)</h2>
-            <div className="flex flex-wrap gap-2">
-              <input
-                className={`${INPUT_CLS} flex-1 min-w-[160px]`}
-                placeholder="Navn (fx Hovedsikring eller Carport)"
-                value={newCirName}
-                onChange={(e) => setNewCirName(e.target.value)}
-              />
-              <input
-                className={`${INPUT_CLS} w-28`}
-                type="number"
-                min={6}
-                max={200}
-                placeholder="Max A"
-                value={newCirAmps}
-                onChange={(e) => setNewCirAmps(e.target.value)}
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!newCirName.trim()) return;
-                  try {
-                    const c = await api.createCircuit({ name: newCirName.trim(), max_current_a: Number(newCirAmps) || 25 });
-                    setCircuits((prev) => [...prev, c]);
-                    setNewCirName("");
-                    onToast(`Sikringsgruppe "${c.name}" oprettet`);
-                  } catch (e) {
-                    onToast((e as Error).message, true);
-                  }
-                }}
-                className="px-4 py-2.5 rounded-xl text-sm font-semibold bg-[var(--charge)] text-white min-h-[42px] inline-flex items-center gap-1"
-              >
-                <Plus className="w-4 h-4" /> Tilføj
-              </button>
-            </div>
-            {circuits.length === 0 ? (
-              <p className="text-xs text-[var(--ink-muted)]">Ingen sikringsgrupper oprettet endnu.</p>
-            ) : (
-              <div className="space-y-2">
-                {circuits.map((c) => (
-                  <div key={c.id} className="ev-subpanel px-3.5 py-2.5 flex items-center justify-between text-sm">
-                    <div>
-                      <span className="font-semibold">{c.name}</span>
-                      <span className="ml-2 text-xs text-[var(--ink-muted)] tabular">Maks {c.max_current_a} A</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.deleteCircuit(c.id);
-                        setCircuits((prev) => prev.filter((x) => x.id !== c.id));
-                        onToast("Sikringsgruppe slettet");
-                      }}
-                      className="p-2 text-[var(--ink-muted)] hover:text-[var(--danger)]"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
           </section>
 
           {/* Solceller & Elmålere */}
           <section className="ev-panel p-4 sm:p-5 space-y-3">
-            <h2 className="text-base font-semibold">Solceller & Elmålere</h2>
+            <div>
+              <h2 className="text-base font-semibold">Solceller & Elmålere</h2>
+              <p className="text-xs text-[var(--ink-muted)] mt-0.5">Bruges kun til visning</p>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
               <input
                 className={INPUT_CLS}
@@ -1081,8 +750,6 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
                       name: newSolName.trim(),
                       driver: newSolDriver,
                       config: newSolHost.trim() ? { host: newSolHost.trim() } : {},
-                      battery_grid_lock: asBool(s.battery_grid_lock, false),
-                      cloud_buffer_s: Number(s.solar_cloud_buffer_s) || 180,
                     });
                     setSolarSites((prev) => [...prev, created]);
                     setNewSolName("");
@@ -1106,7 +773,7 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
                     <div>
                       <span className="font-semibold">{sol.name}</span>
                       <span className="ml-2 text-xs text-[var(--ink-muted)]">
-                        {sol.driver} · skybuffer {sol.cloud_buffer_s}s · {sol.enabled ? "Aktiv" : "Slået fra"}
+                        {sol.driver} · {sol.enabled ? "Aktiv" : "Slået fra"}
                       </span>
                     </div>
                     <div className="flex items-center gap-1">
@@ -1766,13 +1433,13 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
       )}
 
       {/* Bekræft Live-styring modal */}
-      <ModalSheet open={confirmLiveOpen} title="Aktivér live styring i v2?" onClose={() => setConfirmLiveOpen(false)}>
+      <ModalSheet open={confirmLiveOpen} title="Slå rigtig styring til?" onClose={() => setConfirmLiveOpen(false)}>
         <div className="space-y-4">
           <div className="flex items-start gap-3 p-3 rounded-xl bg-[var(--danger-soft)] text-sm">
             <ShieldAlert className="w-5 h-5 text-[var(--danger)] shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              Sørg for at din gamle EV Ledger v1 er stoppet eller sat i Dry-Run først, så v1 og v2 aldrig sender modstridende
-              kommandoer til den samme ladeboks.
+              Sørg for, at din gamle EV Ledger v1 er stoppet eller sat i prøvekørsel først, så de to aldrig styrer
+              den samme ladeboks på hver sin måde.
             </p>
           </div>
           <div className="flex gap-2">
@@ -1788,7 +1455,7 @@ export function SettingsPage({ state, user, theme, onThemeChange, onToast, onRef
               onClick={() => void confirmGoLive()}
               className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-[var(--danger)] text-white min-h-[44px]"
             >
-              Aktivér live styring
+              Slå rigtig styring til
             </button>
           </div>
         </div>

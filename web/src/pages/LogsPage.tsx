@@ -28,7 +28,7 @@ export function LogsPage() {
       <div className="flex items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Hændelseslog</h1>
-          <p className="text-sm text-[var(--ink-muted)]">Alle lade-, governor-, OCPP- og Dry-Run-beslutninger</p>
+          <p className="text-sm text-[var(--ink-muted)]">Alle lade-, governor-, OCPP- og prøvekørsels-beslutninger</p>
         </div>
         <button
           type="button"
@@ -42,7 +42,7 @@ export function LogsPage() {
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {[
           ["all", "Alle"],
-          ["dry_run", "Dry-Run"],
+          ["dry_run", "Prøvekørsel"],
           ["charge", "Ladning"],
           ["governor", "Governor"],
           ["vehicle", "Bil"],

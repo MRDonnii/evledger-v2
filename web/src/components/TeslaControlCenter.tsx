@@ -35,7 +35,6 @@ import {
   Volume2,
   Wind,
   X,
-  Zap,
 } from "lucide-react";
 import { api, type ClimatePlan, type Vehicle, type VehicleDetails, type VehicleTelemetry } from "../api/client";
 
@@ -65,7 +64,8 @@ interface Props {
   cmdFeedback: Record<string, { status: ControlCmdStatus; text?: string }>;
   onRunCommand: (tileKey: string, cmd: string, okText: string, opts?: ControlRunOptions) => void;
   onWakeSync: () => void;
-  onOpenLimitModal: () => void;
+  isPlugged: boolean;
+  isCharging: boolean;
   climatePlan?: ClimatePlan | null;
   onClimatePlanSaved?: (msg: string) => void;
   onClose?: () => void;
@@ -98,7 +98,8 @@ export function TeslaControlCenter({
   cmdFeedback,
   onRunCommand,
   onWakeSync,
-  onOpenLimitModal,
+  isPlugged,
+  isCharging,
   climatePlan,
   onClimatePlanSaved,
   onClose,
@@ -139,6 +140,11 @@ export function TeslaControlCenter({
 
   const activeSendingLabel = sendingCmd ? "Sender signeret kommando til bilen…" : null;
   const maxAmps = details.charging_amps_max ?? 16;
+
+  // Ladeporten kan ikke røres, mens bilen lader. Sidder kablet i, låses den op.
+  const portCmd = isPlugged || !details.charge_port_open ? "open_charge_port" : "close_charge_port";
+  const portOk = isPlugged ? "Ladeport låst op" : details.charge_port_open ? "Ladeport lukket" : "Ladeport åbnet";
+  const portPatch = { charge_port_open: portCmd === "open_charge_port" };
 
   const adjustDriverTemp = (delta: number) => {
     const next = Math.min(28, Math.max(15, Math.round((driverDraft + delta) * 2) / 2));
@@ -289,18 +295,6 @@ export function TeslaControlCenter({
               optimistic: { sentry_mode: !effSentry },
             })
           }
-        />
-
-        <ProControlTile
-          icon={Gauge}
-          title="Ladeloft"
-          subtitle={`${effChargeLimit} %`}
-          active={effChargeLimit >= 95}
-          tone="var(--charge)"
-          toneSoft="var(--charge-soft)"
-          feedback={cmdFeedback["limit"]}
-          busy={sendingCmd !== null && sendingCmd !== "limit"}
-          onClick={onOpenLimitModal}
         />
 
         <ProControlTile
@@ -757,7 +751,9 @@ export function TeslaControlCenter({
                 <ProControlTile
                   icon={PlugZap}
                   title="Ladeport"
-                  subtitle={details.charge_port_open ? "Åben · Luk" : "Lukket · Åbn"}
+                  subtitle={
+                    isCharging ? "Lader" : isPlugged ? "Lås op?" : details.charge_port_open ? "Åben · Luk" : "Lukket · Åbn"
+                  }
                   active={Boolean(details.charge_port_open)}
                   armed={armedCmd === "port"}
                   armedSeconds={armedSeconds}
@@ -765,15 +761,8 @@ export function TeslaControlCenter({
                   tone="var(--charge)"
                   toneSoft="var(--charge-soft)"
                   feedback={cmdFeedback["port"]}
-                  busy={sendingCmd !== null && sendingCmd !== "port"}
-                  onClick={() =>
-                    onRunCommand(
-                      "port",
-                      details.charge_port_open ? "close_charge_port" : "open_charge_port",
-                      details.charge_port_open ? "Ladeport lukket" : "Ladeport åbnet",
-                      { sensitive: true, detailPatch: { charge_port_open: !details.charge_port_open } },
-                    )
-                  }
+                  busy={isCharging || (sendingCmd !== null && sendingCmd !== "port")}
+                  onClick={() => onRunCommand("port", portCmd, portOk, { sensitive: true, detailPatch: portPatch })}
                 />
 
                 <ProControlTile
@@ -843,14 +832,17 @@ export function TeslaControlCenter({
             </div>
           )}
 
-          {/* FANE 3: DIREKTE OPLADNING I BILEN (Ladeloft, Ampere, Start/Stop, Ladeport) */}
+          {/* FANE 3: BILENS EGNE INDSTILLINGER FOR LADNING (grænse, strøm, ladeport) */}
           {activeTab === "charging" && (
             <div className="space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {/* Ladeloft direkte */}
+                {/* Bilens egen grænse */}
                 <div className="ev-subpanel p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold">Ladeloft i bilen</span>
+                    <div>
+                      <span className="block text-xs font-semibold">Bilens egen grænse</span>
+                      <span className="block text-[11px] text-[var(--ink-muted)]">Følger normalt målet i Ladeplan</span>
+                    </div>
                     <span className="text-base font-bold tabular text-[var(--charge)]">{limitDraft} %</span>
                   </div>
                   <input
@@ -944,53 +936,31 @@ export function TeslaControlCenter({
                 </div>
               </div>
 
-              {/* Start / Stop ladning + Ladeport + elektriske målinger */}
+              {/* Ladeport + elektriske målinger */}
               <div className="ev-subpanel p-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-2">
                   <ActionChipButton
-                    busy={sendingCmd === "chg_start"}
-                    feedback={cmdFeedback["chg_start"]}
-                    armed={armedCmd === "chg_start"}
-                    armedSeconds={armedSeconds}
-                    armedToken={armedToken}
-                    label={armedCmd === "chg_start" ? "Bekræft start" : "Start ladning i bil"}
-                    tone="var(--charge)"
-                    icon={<Zap className="w-3.5 h-3.5" />}
-                    onClick={() => onRunCommand("chg_start", "charge_start", "Ladning startet", { sensitive: true })}
-                  />
-                  <ActionChipButton
-                    busy={sendingCmd === "chg_stop"}
-                    feedback={cmdFeedback["chg_stop"]}
-                    armed={armedCmd === "chg_stop"}
-                    armedSeconds={armedSeconds}
-                    armedToken={armedToken}
-                    label={armedCmd === "chg_stop" ? "Bekræft stop" : "Stop ladning i bil"}
-                    tone="var(--warn)"
-                    icon={<Power className="w-3.5 h-3.5" />}
-                    onClick={() => onRunCommand("chg_stop", "charge_stop", "Ladning stoppet", { sensitive: true })}
-                  />
-                  <ActionChipButton
                     busy={sendingCmd === "chg_port"}
+                    disabled={isCharging}
                     feedback={cmdFeedback["chg_port"]}
                     armed={armedCmd === "chg_port"}
                     armedSeconds={armedSeconds}
                     armedToken={armedToken}
                     label={
-                      armedCmd === "chg_port"
-                        ? "Bekræft ladeport"
-                        : details.charge_port_open
-                          ? "Luk ladeport"
-                          : "Åbn ladeport"
+                      isCharging
+                        ? "Ladeport (bilen lader)"
+                        : armedCmd === "chg_port"
+                          ? isPlugged
+                            ? "Lås op?"
+                            : "Bekræft ladeport"
+                          : isPlugged
+                            ? "Lås ladeport op"
+                            : details.charge_port_open
+                              ? "Luk ladeport"
+                              : "Åbn ladeport"
                     }
                     icon={<PlugZap className="w-3.5 h-3.5" />}
-                    onClick={() =>
-                      onRunCommand(
-                        "chg_port",
-                        details.charge_port_open ? "close_charge_port" : "open_charge_port",
-                        details.charge_port_open ? "Ladeport lukket" : "Ladeport åbnet",
-                        { sensitive: true, detailPatch: { charge_port_open: !details.charge_port_open } },
-                      )
-                    }
+                    onClick={() => onRunCommand("chg_port", portCmd, portOk, { sensitive: true, detailPatch: portPatch })}
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-muted)] tabular">
@@ -1330,6 +1300,7 @@ function TogglePill({
 function ActionChipButton({
   label,
   busy,
+  disabled,
   feedback,
   primary,
   armed,
@@ -1341,6 +1312,7 @@ function ActionChipButton({
 }: {
   label: string;
   busy?: boolean;
+  disabled?: boolean;
   feedback?: { status: ControlCmdStatus; text?: string };
   primary?: boolean;
   armed?: boolean;
@@ -1355,9 +1327,9 @@ function ActionChipButton({
   return (
     <button
       type="button"
-      disabled={busy}
+      disabled={busy || disabled}
       onClick={onClick}
-      className={`ev-press relative overflow-hidden px-3 py-2 rounded-xl text-xs font-semibold min-h-[36px] inline-flex items-center gap-1.5 border transition-colors ${
+      className={`ev-press relative overflow-hidden px-3 py-2 rounded-xl text-xs font-semibold min-h-[44px] inline-flex items-center gap-1.5 border transition-colors disabled:opacity-55 ${
         armed ? "ev-armed" : ""
       }`}
       style={

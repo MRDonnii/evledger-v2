@@ -313,7 +313,7 @@ export function LedgerPage({ currency, onToast }: Props) {
             </div>
             <div>
               <div className="text-sm font-semibold">
-                Gæsteladninger: {fmtKwh(guestSummaryFiltered.kwh)} · {fmtMoney(guestSummaryFiltered.cost, currency)}
+                Gæst: {fmtKwh(guestSummaryFiltered.kwh)} · {fmtMoney(guestSummaryFiltered.cost, currency)}
               </div>
               <div className="text-xs text-[var(--ink-muted)] tabular">
                 {guestSummaryFiltered.count} {guestSummaryFiltered.count === 1 ? "session" : "sessioner"} i valgt periode
@@ -342,7 +342,7 @@ export function LedgerPage({ currency, onToast }: Props) {
               <div key={s.id} className="ev-panel p-3.5 sm:p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-semibold text-sm">{s.vehicle_name || (isGuest ? "Gæstebil" : "Elbil")}</span>
+                    <span className="font-semibold text-sm">{s.vehicle_name || (isGuest ? "Gæst" : "Elbil")}</span>
                     <span
                       className={`text-[11px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
                         isGuest
@@ -351,7 +351,7 @@ export function LedgerPage({ currency, onToast }: Props) {
                       }`}
                     >
                       {isGuest && <Users className="w-3 h-3" />}
-                      {isGuest ? "Gæsteladning" : s.location_name || (s.kind === "home" ? "Hjemme" : "Ude")}
+                      {isGuest ? "Gæst" : s.location_name || (s.kind === "home" ? "Hjemme" : "Ude")}
                     </span>
                   </div>
                   <div className="text-xs text-[var(--ink-muted)] mt-0.5 tabular">
