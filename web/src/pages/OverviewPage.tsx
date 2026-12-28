@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Car,
   CheckCircle2,
@@ -9,7 +9,7 @@ import {
 import { api, type DashboardState, type VehicleDetails, type VehicleView } from "../api/client";
 import { ChargeCard, type ChargeButton } from "../components/ChargeCard";
 import { ActiveGuestBanner, GuestChargeModal } from "../components/GuestChargeModal";
-import { OneTimeTripSheet, PlanSheet } from "../components/PlanSheets";
+import { OneTimeTripSheet, PlanSheet, priceLimitOn } from "../components/PlanSheets";
 import { PricePlanChart } from "../components/PricePlanChart";
 import { TeslaControlCenter, type ControlCmdStatus, type ControlRunOptions } from "../components/TeslaControlCenter";
 import { TeslaHeroStage } from "../components/TeslaHeroStage";
@@ -54,7 +54,9 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   const [flashPulse, setFlashPulse] = useState(0);
   const [hornPulse, setHornPulse] = useState(0);
   const [sendingButton, setSendingButton] = useState<ChargeButton | null>(null);
-  const [chargeMessage, setChargeMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const [chargeMessage, setChargeMessage] = useState<{ car: string; text: string; error: boolean } | null>(null);
+  // Sættes straks, så to tryk lige efter hinanden aldrig giver to kald.
+  const chargeBusy = useRef(false);
   const [guestError, setGuestError] = useState("");
 
   const [planOpen, setPlanOpen] = useState(false);
@@ -115,9 +117,17 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   }
 
   const chart = view.chart ?? [];
-  const chargerView = state.chargers.find((c) => c.charger.active_vehicle_id === v.id) ?? state.chargers[0];
+  // Med flere biler må en anden bils ladeboks ikke vises som denne bils.
+  const chargerView =
+    state.chargers.find((c) => c.charger.active_vehicle_id === v.id) ??
+    (state.vehicles.length === 1 ? state.chargers[0] : undefined);
   const activeGuest = state.guest?.active ? state.guest : null;
-  const guestOnCharger = Boolean(activeGuest && chargerView && activeGuest.charger_id === chargerView.charger.id);
+  // Lader en gæst, eller sidder gæstens kabel stadig i, er ladeboksen ikke din bil.
+  const statusCode = view.status?.code ?? "";
+  const guestOnCharger =
+    statusCode === "guest_charging" ||
+    statusCode === "guest_hold" ||
+    Boolean(activeGuest && chargerView && activeGuest.charger_id === chargerView.charger.id);
   const latchEngaged = Boolean(tel?.details?.charge_port_open) && (tel?.details?.charge_port_latch || "").toLowerCase() === "engaged";
   const awayFromHome = tel?.is_home === false;
   const isPlugged =
@@ -126,7 +136,6 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
     latchEngaged ||
     (!awayFromHome && !guestOnCharger && chargerView && !["disconnected", "unknown", "offline"].includes(chargerView.telemetry.state));
   // Serveren ved, om kablet er ude, eller bilen lader et andet sted.
-  const statusCode = view.status?.code ?? "";
   const pluggedHome =
     Boolean(isPlugged) && !["not_plugged", "away_charging"].includes(statusCode) && !statusCode.startsWith("guest_");
   const tone = TONE_MAP[view.activity.tone] ?? TONE_MAP.muted;
@@ -181,13 +190,14 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   };
 
   const pressCharge = async (button: ChargeButton) => {
+    if (chargeBusy.current) return;
     setChargeMessage(null);
     const target = Math.round(view.effective_target_soc);
     if (button === "now" && (statusCode === "target_reached" || (v.soc != null && Math.round(v.soc) >= target))) {
-      setChargeMessage({ text: `Bilen er allerede på ${target} %. Hæv målet i Ladeplan for at lade mere`, error: false });
+      setChargeMessage({ car: v.id, text: `Bilen er allerede på ${target} %. Hæv målet i Ladeplan for at lade mere`, error: false });
       return;
     }
-    const normal = v.default_charge_mode === "price_cap" ? "price_cap" : "smart";
+    const normal = priceLimitOn(v) ? "price_cap" : "smart";
     const mode = button === "smart" ? normal : button === "now" ? "now" : "pause";
     const done =
       button === "smart"
@@ -195,14 +205,21 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
         : button === "now"
           ? `Lader nu til ${target} %`
           : "Stopper. Tryk Smart for at følge planen igen";
+    chargeBusy.current = true;
     setSendingButton(button);
     try {
       await api.patchVehicle(v.id, { charge_mode: mode });
-      onToast(state.dry_run ? `${done}. Intet er sendt` : done);
+      // Styrer EV Ledger ikke ladeboksen, må kvitteringen ikke love, at der sker noget.
+      const said =
+        statusCode === "disabled" || statusCode === "no_vehicle"
+          ? "Valget er gemt, men EV Ledger styrer ikke laderen lige nu"
+          : done;
+      onToast(state.dry_run ? `${said}. Intet er sendt` : said);
       onRefresh();
     } catch (e) {
-      setChargeMessage({ text: `Det lykkedes ikke: ${(e as Error).message}`, error: true });
+      setChargeMessage({ car: v.id, text: `Det lykkedes ikke: ${(e as Error).message}`, error: true });
     } finally {
+      chargeBusy.current = false;
       setSendingButton(null);
     }
   };
@@ -574,6 +591,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
       {/* Udvidet Tesla Bilkontrol-center — åbnes kun når brugeren trykker "Mere" i knaprækken */}
       {v.supports_commands && moreControlsOpen && (
         <TeslaControlCenter
+          // Skiftes bil, starter felterne forfra, så den ene bils tal aldrig sendes til den anden.
+          key={v.id}
           vehicle={v}
           telemetry={tel}
           details={effDetails}
@@ -607,7 +626,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
         plugged={pluggedHome}
         guestActive={Boolean(activeGuest)}
         sending={sendingButton}
-        message={chargeMessage}
+        message={chargeMessage?.car === v.id ? chargeMessage : null}
         onPress={(b) => void pressCharge(b)}
         onOpenPlan={() => setPlanOpen(true)}
         onOpenTrip={() => setTripOpen(true)}
@@ -672,7 +691,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
         currency={state.currency}
         onClose={() => setGuestOpen(false)}
         onStarted={(msg) => {
-          onToast(msg);
+          onToast(state.dry_run ? `${msg}. Intet er sendt` : msg);
           onRefresh();
         }}
         onError={(msg) => onToast(msg, true)}

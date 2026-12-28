@@ -200,7 +200,9 @@ export function DevicesPage({ state, user, onSelectVehicle, onToast, onRefresh }
                     {state.guest?.active && state.guest.charger_id === ch.id ? (
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-[var(--charge-soft)] text-[var(--charge)]">
                         <span className="w-1.5 h-1.5 rounded-full bg-[var(--charge)] animate-pulse" />
-                        Gæst: {state.guest.guest_name || "Aktiv"}
+                        {state.guest.guest_name && state.guest.guest_name.toLowerCase() !== "gæst"
+                          ? `Gæst · ${state.guest.guest_name}`
+                          : "Gæst aktiv"}
                       </span>
                     ) : (
                       isWriter &&

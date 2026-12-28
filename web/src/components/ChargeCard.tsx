@@ -116,12 +116,12 @@ export function ChargeCard({
           }`}
         >
           {v.one_time_deadline ? (
-            <>
-              <Clock className="w-3.5 h-3.5 shrink-0" />
-              <span className="tabular">
-                Tur {fmtDayTime(v.one_time_deadline)} · {Math.round(v.one_time_target_soc ?? 100)} %
+            <span className="flex flex-col items-center tabular">
+              <span className="flex items-center gap-1 whitespace-nowrap">
+                <Clock className="w-3.5 h-3.5 shrink-0" /> Tur {fmtDayTime(v.one_time_deadline)}
               </span>
-            </>
+              <span className="whitespace-nowrap">{Math.round(v.one_time_target_soc ?? 100)} %</span>
+            </span>
           ) : (
             <>
               <MapPin className="w-3.5 h-3.5 shrink-0" /> Engangstur

@@ -15,6 +15,11 @@ function ErrorText({ text }: { text: string }) {
   );
 }
 
+/** Gælder "Lad kun under X kr"? Ved Lad nu, Stop og Styr selv er det den normale tilstand, der afgør det. */
+export function priceLimitOn(v: VehicleView["vehicle"]): boolean {
+  return v.charge_mode === "price_cap" || (v.charge_mode !== "smart" && v.default_charge_mode === "price_cap");
+}
+
 function planValues(view: VehicleView) {
   const v = view.vehicle;
   const week = v.week_plan_enabled;
@@ -22,7 +27,7 @@ function planValues(view: VehicleView) {
     // Med ugeplan vises det, der gælder nu; ellers de gemte værdier, man kan rette.
     target: Math.round(week ? view.effective_target_soc : v.target_soc),
     readyBy: week && view.deadline ? fmtTime(view.deadline) : v.ready_by || "07:00",
-    capOn: v.charge_mode === "price_cap" || (v.charge_mode !== "smart" && v.default_charge_mode === "price_cap"),
+    capOn: priceLimitOn(v),
     price: (v.price_cap ?? 2).toFixed(2).replace(".", ","),
   };
 }
@@ -57,7 +62,11 @@ export function PlanSheet({
 
   const week = v.week_plan_enabled;
   const manualOn = view.status?.button === "manual";
-  const tripDecides = !week && Boolean(v.one_time_deadline) && Math.round(view.effective_target_soc) !== Math.round(v.target_soc);
+  // Turen bestemmer først, når serverens klar-tid er turens (ikke dage i forvejen).
+  const tripDecides =
+    !week &&
+    Boolean(v.one_time_deadline && view.deadline) &&
+    Math.abs(new Date(view.deadline!).getTime() - new Date(v.one_time_deadline!).getTime()) < 60000;
 
   const send = async (kind: "save" | "undo" | "manual", patch: Record<string, unknown>, done: string) => {
     setBusy(kind);
@@ -79,7 +88,7 @@ export function PlanSheet({
       if (!form.readyBy) return setError("Vælg et klokkeslæt under Klar senest");
       patch.ready_by = form.readyBy;
     }
-    if (form.capOn) {
+    if (form.capOn && (!start.capOn || form.price !== start.price)) {
       const price = Number(form.price.replace(",", "."));
       if (!(price > 0)) return setError("Skriv en pris i kr pr. kWh, fx 2,00");
       patch.price_cap = price;
@@ -90,6 +99,8 @@ export function PlanSheet({
       // Kun når planen gælder – et stop eller Lad nu må ikke ophæves af at gemme.
       if (v.charge_mode === "smart" || v.charge_mode === "price_cap") patch.charge_mode = mode;
     }
+    // Intet ændret: så sendes der heller ikke noget.
+    if (Object.keys(patch).length === 0) return onClose();
     void send("save", patch, "Ladeplan gemt");
   };
 

@@ -59,7 +59,8 @@ export function GuestChargeModal({
       setChargerId(ch.charger.id);
       setAmps(Math.round(ch.charger.max_current || 16));
     }
-  }, [open, chargers, initialChargerId]);
+    // Kun når vinduet åbnes – ellers ville hver ny tilstand fra serveren nulstille det, man har valgt.
+  }, [open, initialChargerId]);
 
   const selectedCh = chargers.find((c) => c.charger.id === chargerId) ?? defaultCharger;
   const minA = Math.max(6, Math.round(selectedCh?.charger.min_current ?? 6));

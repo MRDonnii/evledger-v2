@@ -174,7 +174,8 @@ export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, o
       };
     }
     setWpDays(normalized);
-  }, [activeSchedVehicle]);
+    // Kun når bilen eller den gemte plan ændres – ellers ville hver ny tilstand fra serveren slette det, man er ved at rette.
+  }, [activeSchedVehicle?.id, activeSchedVehicle?.week_plan_enabled, activeSchedVehicle?.week_plan_json]);
 
   const setField = (key: string, val: string) => setS((prev) => ({ ...prev, [key]: val }));
 
