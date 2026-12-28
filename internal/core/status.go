@@ -118,6 +118,9 @@ func (in StatusInput) describe() (code, text string) {
 			return "stopping", "Stopper – det kan tage et par minutter."
 		}
 	} else if userStop {
+		if justSent(domain.ActionStart) { // En start er lige sendt, så bilen kan nå at gå i gang, før den bliver stoppet
+			return "stopping", "Stopper – det kan tage et par minutter."
+		}
 		return "stopped", "Du har stoppet ladningen. Den begynder igen, når kablet har været ude, eller når du trykker Smart eller Lad nu."
 	}
 
@@ -177,6 +180,8 @@ func (in StatusInput) guest(charging, unplugged, starting bool) (code, text stri
 		return "guest_ready", "Klar til gæst. Ladningen begynder, når gæstens kabel sættes i. Din egen plan venter så længe."
 	case charging:
 		return "guest_charging", "Gæst lader. " + wait
+	case in.Snap.ChargedInPlug && (in.Code == "start_failed" || in.Code == "start_pending"): // Har ladet og er holdt op: som regel fuld
+		return "guest_ready", "Gæstens bil lader ikke mere – den er nok fyldt op. " + wait
 	case in.Code == "start_failed" && !in.DryRun:
 		return "start_failed", "Gæstens bil vil ikke lade, selv om den er bedt om det. Tjek kablet. " + wait
 	case in.Snap.StartErrors > 0:
@@ -275,7 +280,11 @@ func kr(v float64) string {
 func ApplyStatus(a domain.ActivityView, st domain.Status) domain.ActivityView {
 	switch a.Code {
 	case "charging":
-		a.Label = st.Text // Den korte tekst viser fortsat antal kW
+		switch st.Code {
+		case "idle", "no_vehicle", "not_plugged": // Bilen melder selv, at den lader. Så må teksten ikke sige noget andet
+		default:
+			a.Label = st.Text // Den korte tekst viser fortsat antal kW
+		}
 		return a
 	case "waiting_cheap", "finished", "plugged_idle":
 	default:

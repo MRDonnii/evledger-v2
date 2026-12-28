@@ -43,7 +43,8 @@ func (e *Engine) CableOut(ctx context.Context, vehicleID string) bool {
 		}
 		if ch.Driver == "zaptec" && tel.State == domain.ChargerDisconnected {
 			// Kablet kan være sat i siden sidste svar. Et nyt stop må ikke gå tabt, så boksen spørges igen.
-			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			// Lukker telefonen forbindelsen imens, må det ikke tælle som en fejl fra ladeboksen
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			z := e.zaptecFor(ch)
 			z.AskNow()
 			tel = z.Poll(cctx)

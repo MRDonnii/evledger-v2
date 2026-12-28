@@ -277,3 +277,21 @@ func TestStatusNightPriceCap(t *testing.T) {
 	n.until(at(29, 5, 5))
 	n.says("price_too_high", "smart", "Hæv prisen i Ladeplan, eller tryk Lad nu.")
 }
+
+// Gæstens bil bliver fyldt op og holder selv op. Så må der ikke stå, at den ikke vil lade.
+func TestStatusNightGuestCarFull(t *testing.T) {
+	t.Parallel()
+	n := newNight(t, at(28, 20, 0), fakeCar{soc: 90, limit: 92}, nightPrices(2), nil)
+	n.tick()
+	if _, err := n.eng.StartGuestCharge(context.Background(), GuestStartRequest{GuestName: "Per"}, "t"); err != nil {
+		t.Fatal(err)
+	}
+	n.box.plugIn()
+	n.untilCharging()
+	n.until(at(28, 21, 0), func() {
+		if st := n.eng.State().Chargers[0].Status; st.Code == "start_failed" || strings.Contains(st.Text, "vil ikke lade") {
+			n.t.Fatalf("kl. %s: %+v", n.now.In(cph).Format("15:04"), st)
+		}
+	})
+	n.says("guest_ready", "", "den er nok fyldt op")
+}

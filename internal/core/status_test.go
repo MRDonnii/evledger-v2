@@ -72,6 +72,9 @@ func TestStatusSentences(t *testing.T) {
 		{"Stop holdt tilbage af vagten", "stopping", "stop", stopping, []func(*StatusInput){charging, empty, mode(domain.ModePause)}},
 		{"planen stopper en ladning", "stopping", "smart", stopping, []func(*StatusInput){stop(10*time.Second, 1)}},
 		{"stoppet med knappen", "stopped", "stop", stopped, []func(*StatusInput){empty, mode(domain.ModePause)}},
+		{"stop lige efter en start", "stopping", "stop", stopping, []func(*StatusInput){empty, mode(domain.ModePause), func(in *StatusInput) {
+			in.Snap.LastCommand, in.Snap.LastCommandAt = domain.ActionStart, now.Add(-20*time.Second)
+		}}},
 		{"stoppet med gammelt off", "stopped", "stop", stopped, []func(*StatusInput){empty, mode(domain.ModeOff)}},
 		{"stoppet med kommando", "stopped", "stop", stopped,
 			[]func(*StatusInput){func(in *StatusInput) { in.Snap.UserStopped, in.Snap.Want, in.ChargeNow = true, true, true }}},
@@ -141,5 +144,18 @@ func TestStatusSentences(t *testing.T) {
 				t.Fatalf("fik    %+v\nventet {%s %s %s}", got, r.code, r.text, r.button)
 			}
 		})
+	}
+}
+
+// Melder bilen selv, at den lader, må aktiviteten ikke sige, at den ikke er sat til.
+func TestApplyStatusKeepsChargingLabel(t *testing.T) {
+	a := domain.ActivityView{Code: "charging", Label: "Lader nu · 2.3 kW"}
+	for _, code := range []string{"idle", "no_vehicle", "not_plugged"} {
+		if got := ApplyStatus(a, domain.Status{Code: code, Text: "x"}); got.Label != a.Label {
+			t.Fatalf("%s: %q", code, got.Label)
+		}
+	}
+	if got := ApplyStatus(a, domain.Status{Code: "stopping", Text: "Stopper"}); got.Label != "Stopper" {
+		t.Fatalf("%q", got.Label)
 	}
 }
