@@ -111,7 +111,8 @@ func HoldPlan(prev *PlanMemory, in HoldInput) (PlanResult, *PlanMemory, string) 
 	}
 
 	mem := &PlanMemory{Mode: p.Mode, TargetSoc: p.TargetSoc, Deadline: p.Deadline, Blocks: fresh.Blocks, Runs: runs}
-	if p.Mode == domain.ModePriceCap && runs >= MaxCapRuns {
+	goesOn := why == "ended" && fresh.ChargeNow // Ladningen fortsætter uden stop og start, så den tæller ikke som en ny
+	if p.Mode == domain.ModePriceCap && runs >= MaxCapRuns && !goesOn {
 		mem.Blocks = nil
 		return empty, mem, ifNot(ifNot(why, "new"), "switched")
 	}
@@ -119,6 +120,9 @@ func HoldPlan(prev *PlanMemory, in HoldInput) (PlanResult, *PlanMemory, string) 
 		return fresh, mem, ifNot(ifNot(why, "new"), "switched")
 	}
 	if fresh.ChargeNow {
+		if goesOn {
+			mem.Runs--
+		}
 		res, run := startRun(mem, p, fresh)
 		return res, run, "started"
 	}
@@ -239,6 +243,9 @@ func keepWaiting(m *PlanMemory, p PlanInput, fresh PlanResult, minKr, minPct flo
 		return PlanResult{}, false
 	}
 	need := NeedKwh(p.Soc, p.TargetSoc, p.CapacityKwh)
+	if p.Mode == domain.ModePriceCap && len(fresh.Blocks) > 0 {
+		need = math.Min(need, fresh.PlannedKwh) // Mere er der ikke plads til under loftet
+	}
 	if len(fresh.Blocks) == 0 {
 		if need < 0.2 || p.Mode == domain.ModePriceCap {
 			return PlanResult{}, false

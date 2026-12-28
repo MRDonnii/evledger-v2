@@ -290,7 +290,8 @@ func (c *Controller) observe(in ControlInput) bool {
 	if c.s.Plugged && in.SessionID != "" && c.s.SessionID != "" && in.SessionID != c.s.SessionID {
 		// Et nyt nummer alene er ikke nok (egne kommandoer kan også give et). Der skal også være set en tom boks,
 		// eller boksen (eller serveren) skal have været væk imens, uden at det var lige efter en kommando.
-		away := !c.s.LastSeenAt.IsZero() && in.Now.Sub(c.s.LastSeenAt) >= ReplugGap && c.s.LastSeenAt.Sub(c.s.LastCommandAt) > 2*time.Minute
+		gap := in.Now.Sub(c.s.LastSeenAt)
+		away := !c.s.LastSeenAt.IsZero() && gap >= ReplugGap && (gap >= time.Hour || c.s.LastSeenAt.Sub(c.s.LastCommandAt) > 2*time.Minute)
 		if !c.s.GoneSince.IsZero() || away {
 			c.reset()
 			c.s.LastSeenAt = in.Now
@@ -387,6 +388,10 @@ func (c *Controller) decide(in ControlInput) ControlOutput {
 			return c.stop("guest", 2, true, in.Now, "guest_hold", "Gæsteladningen er slut – stopper gæstens bil.")
 		}
 		return hold("guest_hold", "Gæstens bil sidder stadig i. Planen begynder igen, når kablet har været ude, eller du vælger en tilstand.")
+	}
+
+	if (in.WantChargeNow || in.Mode == domain.ModeNow) && !in.TargetReached && in.Mode != domain.ModePause && in.Mode != domain.ModeOff {
+		c.setWant(true, in.Now) // Skal huskes, også mens der er ro på, ellers tror et stop fra brugeren, at planen ikke var i gang
 	}
 
 	// Ro efter seneste kommando, så skyen og bilen kan nå at følge med

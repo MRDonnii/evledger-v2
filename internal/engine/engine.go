@@ -639,7 +639,7 @@ func (e *Engine) Tick(ctx context.Context) {
 			ctrl := e.controllerFor(linkedCh.ID)
 			connected = ctrl.Plugged()
 			mem := e.planMemory(v.ID)
-			if v.WeekPlanEnabled && mem != nil && mem.Running && g.Deadline.Sub(mem.Deadline) > 6*time.Hour && g.Target < mem.TargetSoc {
+			if v.WeekPlanEnabled && mem != nil && mem.Running && g.Deadline.Sub(mem.Deadline) > 6*time.Hour && g.Target != mem.TargetSoc {
 				// Afgangen er lige skiftet til næste dag. Den ladning, der er i gang, gør stadig dagens mål færdigt.
 				g.Target, effTarget = mem.TargetSoc, mem.TargetSoc
 				goalByVeh[v.ID] = g
@@ -834,6 +834,9 @@ func (e *Engine) Tick(ctx context.Context) {
 				}
 				mem := e.planMemory(v.ID)
 				in.TargetReached = in.Soc >= g.Target-0.5 || (mem != nil && mem.Done)
+				if tel.State == domain.ChargerCharging && e.socStale(v, ctrl) {
+					in.TargetReached = false // Procenten er fra før kablet blev sat i. Stop ikke bilen på et gammelt tal.
+				}
 				if finished != nil {
 					e.notifyFinished(settings["notify_targets"], *finished, in.TargetReached, tel.State)
 				}
