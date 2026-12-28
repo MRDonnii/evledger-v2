@@ -178,6 +178,15 @@ func (c *Controller) PluggedAt() time.Time {
 	return c.s.PluggedAt
 }
 
+// Snapshot er en kopi af hukommelsen til visning. Den ændrer intet.
+func (c *Controller) Snapshot() ControlState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.s
+	s.Alerts = nil
+	return s
+}
+
 // MarkUserStop husker brugerens eget stop. Var bilen i gang efter planen (eller på "Lad nu"), holdes den stoppet,
 // til kablet tages ud, brugeren starter den eller vælger en ny tilstand. Lå ladningen uden for planen, stoppes
 // kun den, og den planlagte ladning står ved magt. Returnerer true, når planen er sat på hold.
@@ -379,7 +388,7 @@ func (c *Controller) decide(in ControlInput) ControlOutput {
 
 	if in.Mode == domain.ModeManual {
 		c.setWant(false, in.Now)
-		return hold("manual", "Manuel tilstand – EV Ledger styrer ikke laderen.")
+		return hold("manual", "Du styrer selv – EV Ledger gør ikke noget.")
 	}
 
 	if s.GuestHold && (s.LastCommandAt.IsZero() || in.Now.Sub(s.LastCommandAt) >= SettleWindow) {
@@ -387,7 +396,7 @@ func (c *Controller) decide(in ControlInput) ControlOutput {
 		if charging { // Stoppet nåede ikke igennem, da gæsteladningen sluttede
 			return c.stop("guest", 2, true, in.Now, "guest_hold", "Gæsteladningen er slut – stopper gæstens bil.")
 		}
-		return hold("guest_hold", "Gæstens bil sidder stadig i. Planen begynder igen, når kablet har været ude, eller du vælger en tilstand.")
+		return hold("guest_hold", "Gæstens bil sidder stadig i. Planen begynder igen, når kablet har været ude, eller du trykker Smart.")
 	}
 
 	if (in.WantChargeNow || in.Mode == domain.ModeNow) && !in.TargetReached && in.Mode != domain.ModePause && in.Mode != domain.ModeOff {
@@ -408,9 +417,9 @@ func (c *Controller) decide(in ControlInput) ControlOutput {
 			return hold("user_started", "Du har selv startet ladningen – den får lov at køre.")
 		}
 		if charging {
-			return c.stop("pause", 2, true, in.Now, string(in.Mode), "Stopper ladningen, fordi den er sat på pause.")
+			return c.stop("pause", 2, true, in.Now, string(in.Mode), "Stopper ladningen, fordi du har trykket Stop.")
 		}
-		return hold(string(in.Mode), "Opladning sat på hold.")
+		return hold(string(in.Mode), "Du har stoppet ladningen.")
 	}
 
 	if in.TargetReached {
@@ -428,7 +437,7 @@ func (c *Controller) decide(in ControlInput) ControlOutput {
 	c.setWant(want, in.Now)
 
 	if s.UserStopped {
-		return hold("user_stopped", "Du har selv stoppet ladningen. Tryk start eller vælg en tilstand for at fortsætte.")
+		return hold("user_stopped", "Du har stoppet ladningen. Tryk Smart eller Lad nu for at fortsætte.")
 	}
 
 	if want {
@@ -742,7 +751,7 @@ func (c *Controller) alerts(in ControlInput) []Alert {
 	if s.GuestHold {
 		if in.WantChargeNow {
 			tell("guest_hold", "Venter på gæstens bil",
-				"Planen skulle lade nu, men gæstens bil sidder stadig i laderen. Er det din egen bil, så vælg Smart igen.")
+				"Planen skulle lade nu, men gæstens bil sidder stadig i laderen. Er det din egen bil, så tryk Smart.")
 		}
 		return out
 	}

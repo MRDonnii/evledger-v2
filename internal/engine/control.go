@@ -19,7 +19,11 @@ import (
 type goal struct {
 	Target   float64
 	Deadline time.Time
+	Trip     bool // En engangstur bestemmer
 }
+
+// tripTakesOver: så længe før afgang overtager en engangstur mål og tid. Indtil da gælder den normale plan hver nat.
+const tripTakesOver = 24 * time.Hour
 
 // goalFor finder bilens gældende mål og afgang. Rækkefølgen er: engangs-afgang, mål for denne gang, ugeplan, bilens faste valg.
 func goalFor(v domain.Vehicle, now time.Time, loc *time.Location) goal {
@@ -40,9 +44,9 @@ func goalFor(v domain.Vehicle, now time.Time, loc *time.Location) goal {
 		g.Target = *v.SessionTargetSoc
 	}
 	g.Deadline = core.NextDeadline(nowLocal, readyBy)
-	if dt, err := time.Parse(time.RFC3339, v.OneTimeDeadline); v.OneTimeDeadline != "" && err == nil {
+	if dt, err := time.Parse(time.RFC3339, v.OneTimeDeadline); v.OneTimeDeadline != "" && err == nil && dt.Sub(now) <= tripTakesOver {
 		if dt.After(now) {
-			g.Deadline = dt.In(loc)
+			g.Deadline, g.Trip = dt.In(loc), true
 		}
 		// Målet gælder lidt endnu efter afgangstiden, så en ladning, der er bagud, får lov at blive færdig.
 		if v.OneTimeTargetSoc != nil && dt.Add(core.RunPastDeadline).After(now) {
@@ -89,6 +93,19 @@ func (e *Engine) endOneTime(v *domain.Vehicle, unplugged bool, now time.Time) {
 			v.OneTimeDeadline = ""
 			v.OneTimeTargetSoc = nil
 		}
+	}
+}
+
+// endTrip fjerner en engangstur, når afgangen er vel overstået, også hvis bilen ikke var hjemme.
+func (e *Engine) endTrip(v *domain.Vehicle, now time.Time) {
+	if v.OneTimeDeadline == "" {
+		return
+	}
+	if dt, err := time.Parse(time.RFC3339, v.OneTimeDeadline); err == nil && dt.Add(core.RunPastDeadline).After(now) {
+		return
+	}
+	if e.db.ClearOneTimePlan(v.ID, v.OneTimeDeadline) == nil {
+		v.OneTimeDeadline, v.OneTimeTargetSoc = "", nil
 	}
 }
 
@@ -348,7 +365,7 @@ func (e *Engine) pluggedCharger(vehicleID string) string {
 		return ""
 	}
 	for _, ch := range chargers {
-		if ch.ActiveVehicleID == vehicleID && e.controllerFor(ch.ID).Plugged() {
+		if ch.ActiveVehicleID == vehicleID && !e.guestOn(ch.ID) && e.controllerFor(ch.ID).Plugged() {
 			return ch.ID
 		}
 	}
@@ -377,7 +394,7 @@ func (e *Engine) markUser(chargerID string, action domain.Action) {
 		return
 	}
 	if ctrl.MarkUserStop(now) {
-		e.db.AppendEvent("charge", "info", chargerID, "Planen er på hold, til du starter igen, vælger en tilstand eller tager kablet ud", "stoppet af dig", "ok")
+		e.db.AppendEvent("charge", "info", chargerID, "Ladningen er stoppet, til du trykker Smart eller Lad nu, eller kablet tages ud", "stoppet af dig", "ok")
 	}
 }
 

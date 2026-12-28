@@ -437,6 +437,13 @@ type ClimatePlan struct {
 	StopAtUnix    int64   `json:"stop_at_unix,omitempty"`
 }
 
+// Status er den ene sætning om ladningen, som web, telefon og Home Assistant alle viser.
+type Status struct {
+	Code   string `json:"code"`
+	Text   string `json:"text"`   // Færdig dansk sætning
+	Button string `json:"button"` // Den knap, der lyser: smart | now | stop | manual | "" (ingen)
+}
+
 // VehicleView samler bil + telemetri + plan + server-beregnet aktivitet + graf i én skarp kontrakt.
 type VehicleView struct {
 	Vehicle          Vehicle              `json:"vehicle"`
@@ -444,6 +451,7 @@ type VehicleView struct {
 	ClimatePlan      *ClimatePlan         `json:"climate_plan,omitempty"`
 	ActiveTripRoute  [][]float64          `json:"active_trip_route,omitempty"` // [lat, lon] for den igangværende tur
 	Activity         ActivityView         `json:"activity"`
+	Status           Status               `json:"status"`
 	EffectiveTarget  float64              `json:"effective_target_soc"`
 	Deadline         string               `json:"deadline,omitempty"`
 	ChargeNow        bool                 `json:"charge_now"`
@@ -463,6 +471,7 @@ type ChargerView struct {
 	Charger           Charger          `json:"charger"`
 	Telemetry         ChargerTelemetry `json:"telemetry"`
 	ActiveVehicleName string           `json:"active_vehicle_name,omitempty"`
+	Status            Status           `json:"status"`
 	StatusExplain     string           `json:"status_explain"`
 	ShadowAction      string           `json:"shadow_action,omitempty"`
 	DryRun            bool             `json:"dry_run"`

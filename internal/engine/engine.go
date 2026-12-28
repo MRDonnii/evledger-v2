@@ -18,7 +18,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.23"
+const AppVersion = "2.0.0-beta.24"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -60,6 +60,7 @@ type Engine struct {
 	askedCar     time.Time
 	wokenFor     map[string]time.Time
 	lastSoc      map[string]float64
+	lastStatus   map[string]string
 	wasDryRun    bool
 
 	memMu sync.Mutex
@@ -109,6 +110,7 @@ func New(db *store.DB, ocpp *drivers.OCPPServer, ocppPort int, mirror *drivers.V
 		socAt:        make(map[string]time.Time),
 		wokenFor:     make(map[string]time.Time),
 		lastSoc:      make(map[string]float64),
+		lastStatus:   make(map[string]string),
 	}
 	e.ha.Store(drivers.NewHAClient(haURL, haTok))
 	e.governor = core.NewGovernor(func() time.Time { return e.clock() })
@@ -268,7 +270,7 @@ func (e *Engine) RunSelftest(ctx context.Context) map[string]any {
 		items = append(items, map[string]any{
 			"name":   "Bil: " + vv.Vehicle.Name,
 			"ok":     vv.Vehicle.Soc != nil,
-			"detail": fmt.Sprintf("SoC %s · %s · tilstand=%s", socStr, vv.Activity.Label, vv.Vehicle.ChargeMode),
+			"detail": fmt.Sprintf("SoC %s · %s · tilstand=%s", socStr, vv.Status.Text, vv.Vehicle.ChargeMode),
 		})
 	}
 	allOK := true
@@ -520,9 +522,11 @@ func (e *Engine) Tick(ctx context.Context) {
 	for i := range vehicles {
 		v := &vehicles[i]
 		vt := vehTelems[v.ID]
+		e.endTrip(v, now)
 		awayFromHome := vt != nil && vt.IsHome != nil && !*vt.IsHome
 		for _, ch := range chargers {
-			if ch.ActiveVehicleID == v.ID && !awayFromHome {
+			// Er det gæstens bil, der sidder i, siger ladeboksen intet om husets egen
+			if ch.ActiveVehicleID == v.ID && !awayFromHome && !e.guestsCar(ch.ID) {
 				ct := chargerTels[ch.ID]
 				if ct.Online {
 					switch ct.State {
@@ -609,9 +613,11 @@ func (e *Engine) Tick(ctx context.Context) {
 		var linkedTel *domain.ChargerTelemetry
 		for i := range chargers {
 			if chargers[i].ActiveVehicleID == v.ID || (len(chargers) == 1 && chargers[i].ActiveVehicleID == "" && linkedCh == nil) {
-				linkedCh = &chargers[i]
-				t := chargerTels[chargers[i].ID]
-				linkedTel = &t
+				linkedCh, linkedTel = &chargers[i], nil
+				if chargers[i].ActiveVehicleID == v.ID { // Ellers bruges boksen kun til at regne effekt og faser ud
+					t := chargerTels[chargers[i].ID]
+					linkedTel = &t
+				}
 			}
 		}
 
@@ -691,17 +697,17 @@ func (e *Engine) Tick(ctx context.Context) {
 			assistant.LFPTip = "LFP-batteri tåler fint 100 % opladning og har godt af jævnlig kalibrering til fuldt."
 		}
 
-		activity := core.DeriveActivity(v, tel, linkedTel, plan.Blocks, e.loc)
+		activityTel := linkedTel
+		if linkedCh != nil && e.guestsCar(linkedCh.ID) {
+			activityTel = nil
+		}
+		activity := core.DeriveActivity(v, tel, activityTel, plan.Blocks, e.loc)
 
 		var report *domain.ChargeReport
 		if lastSess, err := e.db.LatestHomeSession(v.ID); err == nil && lastSess != nil {
 			avgP := 0.0
 			if lastSess.Kwh > 0.1 {
 				avgP = lastSess.Cost / lastSess.Kwh
-			}
-			saved := 0.0
-			if priceNow != nil && *priceNow > avgP {
-				saved = math.Round((*priceNow-avgP)*lastSess.Kwh*10) / 10
 			}
 			report = &domain.ChargeReport{
 				SessionID:   lastSess.ID,
@@ -713,22 +719,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				Kwh:         lastSess.Kwh,
 				Cost:        lastSess.Cost,
 				AvgPrice:    math.Round(avgP*100) / 100,
-				SavedKr:     saved,
 				Currency:    currency,
-			}
-		}
-
-		shadowDecision := ""
-		if dryRun {
-			if !v.Plugged {
-				shadowDecision = "Dry-Run: Bilen er ikke tilsluttet – ingen kommando."
-			} else if plan.ChargeNow {
-				shadowDecision = fmt.Sprintf("Dry-Run: Ville STARTE ladning nu (%d A · %.1f kW).", fullAmps, plan.PowerKw)
-			} else if len(plan.Blocks) > 0 {
-				shadowDecision = fmt.Sprintf("Dry-Run: Ville VENTE til kl. %s (%.1f kWh · ca. %.2f kr).",
-					plan.Blocks[0].Start.In(e.loc).Format("15:04"), plan.PlannedKwh, plan.PlannedCost)
-			} else {
-				shadowDecision = "Dry-Run: Mål nået eller pause – ingen handling."
 			}
 		}
 
@@ -753,7 +744,6 @@ func (e *Engine) Tick(ctx context.Context) {
 			PlannedKwh:       plan.PlannedKwh,
 			PlannedCost:      plan.PlannedCost,
 			Blocks:           plan.Blocks,
-			ShadowDecision:   shadowDecision,
 			ChargeReport:     report,
 			Assistant:        assistant,
 			Chart:            chartPts,
@@ -767,13 +757,15 @@ func (e *Engine) Tick(ctx context.Context) {
 		checks = append(checks, domain.CheckFinding{
 			ID:       "dry_run_active",
 			Severity: "info",
-			Title:    "Prøvekørsel (Dry-Run) er aktiv",
-			Detail:   "EV Ledger v2 beregner alle planer og viser nøjagtigt hvad den ville gøre, men sender ingen kommandoer til din ladeboks eller bil.",
+			Title:    "Prøvekørsel er slået til",
+			Detail:   "EV Ledger viser kun, hvad den ville gøre. Der bliver ikke sendt noget til ladeboksen eller bilen.",
 			CanFix:   false,
 		})
 	}
 
 	var chargerTotalW float64
+	vehStatus := make(map[string]domain.Status, len(vehicles))
+	noVehicle := false
 	for _, ch := range chargers {
 		tel := chargerTels[ch.ID]
 		if tel.Online && tel.PowerW > 0 {
@@ -784,13 +776,14 @@ func (e *Engine) Tick(ctx context.Context) {
 				ID:       "charger_offline_" + ch.ID,
 				Severity: "warning",
 				Title:    ch.Name + " er offline",
-				Detail:   "Ladeboksen svarer ikke lige nu – v2 sender ingen kommandoer før friske målinger er tilbage.",
+				Detail:   "Ladeboksen svarer ikke. Jeg fortsætter, så snart den er tilbage.",
 				CanFix:   false,
 			})
 		}
 
 		var out core.ControlOutput
 		cmdDetail := ""
+		reached := false
 		activeVehName := ""
 		gs := e.GuestState()
 		isGuestCharger := gs != nil && gs.Active && gs.ChargerID == ch.ID
@@ -837,6 +830,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				if tel.State == domain.ChargerCharging && e.socStale(v, ctrl) {
 					in.TargetReached = false // Procenten er fra før kablet blev sat i. Stop ikke bilen på et gammelt tal.
 				}
+				reached = in.TargetReached
 				if finished != nil {
 					e.notifyFinished(settings["notify_targets"], *finished, in.TargetReached, tel.State)
 				}
@@ -864,7 +858,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				e.mu.Lock()
 				if e.lastShadow[ch.ID] != shadowAction {
 					e.lastShadow[ch.ID] = shadowAction
-					e.db.AppendEvent("dry_run", "info", ch.ID, ch.Name+": "+shadowAction, out.Explanation, "ikke udført (Dry-Run)")
+					e.db.AppendEvent("dry_run", "info", ch.ID, ch.Name+": "+shadowAction, out.Explanation, "ikke udført (prøvekørsel)")
 				}
 				e.mu.Unlock()
 			} else {
@@ -879,18 +873,48 @@ func (e *Engine) Tick(ctx context.Context) {
 			e.saveControl(ch, now)
 		}
 
-		explain := out.Explanation
-		if dryRun && shadowAction != "" {
-			explain = "Prøvekørsel: " + shadowAction
+		// Statussætningen laves her og ingen andre steder, når styringen har besluttet sig, og kommandoen er sendt
+		sin := e.statusInput(now, ch, tel, out.StatusCode, isGuestCharger, dryRun)
+		v, hasVeh := vehByID[ch.ActiveVehicleID]
+		if sin.NoVehicle = !hasVeh; hasVeh {
+			sin.addVehicle(v, goalByVeh[v.ID], planByVeh[v.ID], planInByVeh[v.ID], reached || out.StatusCode == "target_reached", tel.EnergyKwh)
+		} else if ch.Enabled {
+			noVehicle = true
 		}
+		status := core.BuildStatus(sin.StatusInput)
+		if _, seen := vehStatus[v.ID]; hasVeh && (!seen || sin.Snap.Plugged) {
+			sin.Away = chargesAway(v, vehTelems[v.ID])
+			vehStatus[v.ID] = core.BuildStatus(sin.StatusInput)
+		}
+		if sin.Snap.GuestHold {
+			activeVehName = "Gæst"
+		}
+		e.logStatus(ch, status)
 		chargerViews = append(chargerViews, domain.ChargerView{
 			Charger:           ch,
 			Telemetry:         tel,
 			ActiveVehicleName: activeVehName,
-			StatusExplain:     explain,
+			Status:            status,
+			StatusExplain:     status.Text,
 			ShadowAction:      shadowAction,
 			DryRun:            dryRun,
 		})
+	}
+
+	for i := range vehViews {
+		vv := &vehViews[i]
+		st, ok := vehStatus[vv.Vehicle.ID]
+		if !ok {
+			st = core.BuildStatus(core.StatusInput{
+				DryRun: dryRun, Enabled: true, Online: true, State: domain.ChargerConnected, Mode: vv.Vehicle.ChargeMode,
+				Away: chargesAway(vv.Vehicle, vv.Telemetry), NoVehicle: noVehicle, NoCharger: !noVehicle,
+			})
+		}
+		vv.Status = st
+		vv.Activity = core.ApplyStatus(vv.Activity, st)
+		if dryRun {
+			vv.ShadowDecision = st.Text
+		}
 	}
 
 	if len(slots) == 0 {

@@ -331,6 +331,16 @@ CREATE TABLE IF NOT EXISTS runtime_state (
 );
 `,
 	},
+	{
+		// Solladning og ukendte valg findes ikke i styringen. En gemt 'off' i charge_mode får lov at stå (den betyder Stop),
+		// men som normal tilstand ville den gøre knappen Smart til et stop.
+		version: 6,
+		name:    "clean_charge_modes",
+		sql: `
+UPDATE vehicles SET charge_mode='smart' WHERE charge_mode NOT IN ('smart','price_cap','now','pause','off','manual');
+UPDATE vehicles SET default_charge_mode='smart' WHERE default_charge_mode NOT IN ('smart','price_cap','manual');
+`,
+	},
 }
 
 func (d *DB) migrate() error {

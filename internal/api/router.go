@@ -322,6 +322,35 @@ func (s *Server) handlePrices(w http.ResponseWriter, _ *http.Request, _ *domain.
 
 // --- Vehicles ---
 
+// cleanMode oversætter det, app, kort og Home Assistant sender, til de tilstande, styringen kender.
+func cleanMode(raw string) (domain.ChargeMode, bool) {
+	switch m := domain.ChargeMode(strings.ToLower(strings.TrimSpace(raw))); m {
+	case domain.ModeSmart, domain.ModePriceCap, domain.ModeNow, domain.ModePause, domain.ModeManual:
+		return m, true
+	case domain.ModeSolar, domain.ModeSolarCheapest:
+		return domain.ModeSmart, true
+	case domain.ModeOff: // Home Assistants ord for Stop
+		return domain.ModePause, true
+	}
+	return "", false
+}
+
+// cleanDeparture tjekker tidspunktet for en engangstur. Den tur, der allerede er gemt, må gerne sendes igen uændret.
+func cleanDeparture(raw, saved string) (deadline, problem string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == saved {
+		return raw, ""
+	}
+	dt, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return "", "Tidspunktet kunne ikke læses"
+	}
+	if !dt.After(time.Now()) {
+		return "", "Tidspunktet er allerede passeret"
+	}
+	return raw, ""
+}
+
 func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *domain.User) {
 	id := r.PathValue("id")
 	vehicles, err := s.db.ListVehicles()
@@ -409,17 +438,43 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 	if patch.Priority != nil && *patch.Priority >= 1 && *patch.Priority <= 10 {
 		target.Priority = *patch.Priority
 	}
-	if patch.ChargeMode != nil {
-		target.ChargeMode = domain.ChargeMode(*patch.ChargeMode)
-	}
 	if patch.DefaultChargeMode != nil {
-		target.DefaultChargeMode = strings.TrimSpace(*patch.DefaultChargeMode)
+		mode, ok := cleanMode(*patch.DefaultChargeMode)
+		if strings.TrimSpace(*patch.DefaultChargeMode) == "" {
+			mode, ok = domain.ModeSmart, true
+		}
+		if !ok || mode == domain.ModeNow || mode == domain.ModePause {
+			writeError(w, http.StatusBadRequest, "Bilens normale ladning kan kun være Smart, Lad kun under pris eller Styr selv")
+			return
+		}
+		target.DefaultChargeMode = string(mode)
+	}
+	if patch.ChargeMode != nil {
+		mode, ok := cleanMode(*patch.ChargeMode)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "Den måde at lade på findes ikke. Vælg Smart, Lad kun under pris, Lad nu, Stop eller Styr selv")
+			return
+		}
+		switch mode {
+		case domain.ModeSmart, domain.ModePriceCap:
+			if patch.DefaultChargeMode == nil { // Lad nu og Stop går tilbage til den plan, der sidst er valgt
+				target.DefaultChargeMode = string(mode)
+			}
+		case domain.ModePause:
+			if s.eng.CableOut(r.Context(), target.ID) { // Der er intet at stoppe, og et gammelt stop må ikke koste næste nat
+				if mode, ok = cleanMode(target.DefaultChargeMode); !ok || mode == domain.ModePause || mode == domain.ModeNow {
+					mode = domain.ModeSmart
+				}
+			}
+		}
+		target.ChargeMode = mode
 	}
 	if patch.PlanStrategy != nil && (*patch.PlanStrategy == "daily" || *patch.PlanStrategy == "week_safe" || *patch.PlanStrategy == "week_cheapest") {
 		target.PlanStrategy = *patch.PlanStrategy
 	}
 	if patch.TargetSoc != nil && *patch.TargetSoc >= 20 && *patch.TargetSoc <= 100 {
 		target.TargetSoc = *patch.TargetSoc
+		target.SessionTargetSoc = nil // Et nyt mål afløser målet for denne gang
 	}
 	if patch.MinSoc != nil && *patch.MinSoc >= 5 && *patch.MinSoc <= 80 {
 		target.MinSoc = *patch.MinSoc
@@ -460,7 +515,12 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 		target.OneTimeTargetSoc = nil
 	} else {
 		if patch.OneTimeDeadline != nil {
-			target.OneTimeDeadline = *patch.OneTimeDeadline
+			deadline, msg := cleanDeparture(*patch.OneTimeDeadline, target.OneTimeDeadline)
+			if msg != "" {
+				writeError(w, http.StatusBadRequest, msg)
+				return
+			}
+			target.OneTimeDeadline = deadline
 		}
 		if patch.OneTimeTargetSoc != nil {
 			target.OneTimeTargetSoc = patch.OneTimeTargetSoc
