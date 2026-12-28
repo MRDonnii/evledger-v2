@@ -809,7 +809,10 @@ func (e *Engine) Tick(ctx context.Context) {
 
 			// Spor aktiv opladning i regnskabet
 			wasActive := e.sessions.HasCharge(ch.ID)
-			finished := e.sessions.ObserveCharger(e.db, now, ch, tel, zaptecSIDs[ch.ID], vehPtr, priceNow, currency, dryRun)
+			var finished *domain.ChargeSession
+			if tel.State != domain.ChargerDisconnected || !ctrl.Plugged() { // Ét tomt svar fra skyen må ikke dele ladningen i to
+				finished = e.sessions.ObserveCharger(e.db, now, ch, tel, zaptecSIDs[ch.ID], vehPtr, priceNow, currency, dryRun)
+			}
 			if wasActive && hasVeh && tel.Online && tel.State != domain.ChargerCharging {
 				// Bilen er lige holdt op: spørg den snart, så batteriprocenten er frisk
 				if tc := e.teslaFor(v); tc != nil && tc.Configured() && now.Sub(e.askedCar) > 10*time.Minute {

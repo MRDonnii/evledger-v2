@@ -156,19 +156,11 @@ func (e *Engine) StartGuestCharge(ctx context.Context, req GuestStartRequest, ac
 		return e.GuestState(), nil
 	}
 
-	// Send straks autorisering + strømstyrke + start til ladeboksen (rører aldrig brugerens biler!)
-	if target.Driver == "zaptec" {
-		z := e.zaptecFor(*target)
-		if z.Configured() {
-			_ = z.SetCurrent(ctx, float64(amps))
-			_ = z.Authorize(ctx)
-			if err := z.Resume(ctx); err != nil {
-				_ = z.Start(ctx)
-			}
-		}
-	} else {
+	// Kun strømstyrken sendes herfra, og kun når gæsten skal have mindre end fuld strøm.
+	// Selve starten sender styringen én gang, når kablet sidder i.
+	e.controllerFor(target.ID).UserChoseMode()
+	if amps != maxA {
 		_ = e.executeChargerCommand(ctx, *target, domain.ActionSetCurrent, amps)
-		_ = e.executeChargerCommand(ctx, *target, domain.ActionStart, amps)
 	}
 
 	e.db.AppendEvent("charge", "info", target.ID,
@@ -192,19 +184,18 @@ func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*do
 	e.mu.Unlock()
 
 	dryRun := e.State().DryRun
+	ctrl := e.controllerFor(cp.ChargerID)
 	if !dryRun {
 		if chargers, err := e.db.ListChargers(); err == nil {
 			for i := range chargers {
 				if chargers[i].ID == cp.ChargerID {
 					ch := chargers[i]
-					if ch.Driver == "zaptec" {
-						z := e.zaptecFor(ch)
-						if z.Configured() {
-							_ = z.Stop(ctx)
-							_ = z.Deauthorize(ctx)
+					if ctrl.Plugged() { // Er kablet ude, er der intet at stoppe
+						err := e.executeChargerCommand(ctx, ch, domain.ActionStop, 0)
+						ctrl.NoteCommand(domain.ActionStop, e.clock())
+						if err != nil {
+							e.db.AppendEvent("charge", "error", ch.ID, ch.Name+" → stop", "gæsteladning slut", err.Error())
 						}
-					} else {
-						_ = e.executeChargerCommand(ctx, ch, domain.ActionStop, 0)
 					}
 					if max := int(math.Round(ch.MaxCurrentA)); cp.Amps > 0 && cp.Amps != max {
 						e.SetMaxCurrent(ctx, ch, "gæsteladning slut") // Tilbage til fuld strøm til husets egen bil
@@ -224,7 +215,7 @@ func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*do
 		}
 	}
 
-	finished := e.sessions.ForceFinalizeCharger(e.db, cp.ChargerID, time.Now())
+	finished := e.sessions.ForceFinalizeCharger(e.db, cp.ChargerID, e.clock())
 	if reason == "" {
 		reason = "stoppet af " + actor
 	}
@@ -282,6 +273,20 @@ func (e *Engine) evaluateGuestCharger(
 	seenPlugged := gs.SeenPlugged
 	e.mu.Unlock()
 
+	ctrl := e.controllerFor(ch.ID)
+	if tel.State == domain.ChargerDisconnected && seenPlugged {
+		label := "Gæst · " + guestName
+		if ctrl.Plugged() { // Ét tomt svar fra skyen er ikke nok. Vent på det næste.
+			return core.ControlOutput{Action: domain.ActionNone, Explanation: fmt.Sprintf("Gæst (%s): tjekker, om kablet er taget ud.", guestName)}, label
+		}
+		if autoStop { // StopGuestCharge afslutter ladningen, så kvitteringen kommer med
+			go func() {
+				_, _ = e.StopGuestCharge(context.Background(), "system", "kabel frakoblet")
+			}()
+			return core.ControlOutput{Action: domain.ActionNone, Explanation: fmt.Sprintf("Gæst (%s): Kabel frakoblet – afslutter gæsteladning.", guestName)}, label
+		}
+	}
+
 	// Registrér session i regnskabet som ren "guest"-session (vehPtr = nil -> rører aldrig ejerens bil!)
 	_ = e.sessions.ObserveCharger(e.db, now, ch, tel, zaptecSID, nil, effPrice, currency, dryRun, guestName)
 	kwh, cost, _ := e.sessions.ActiveStats(ch.ID)
@@ -306,19 +311,7 @@ func (e *Engine) evaluateGuestCharger(
 		}, "Gæst · " + guestName
 	}
 
-	// 2. Automatisk afslutning når gæsten trækker kablet ud efter ladning/tilkobling
-	if autoStop && seenPlugged && tel.State == domain.ChargerDisconnected {
-		go func() {
-			_, _ = e.StopGuestCharge(context.Background(), "system", "kabel frakoblet")
-		}()
-		return core.ControlOutput{
-			Action:      domain.ActionNone,
-			Explanation: fmt.Sprintf("Gæst (%s): Kabel frakoblet – afslutter gæsteladning.", guestName),
-		}, "Gæst · " + guestName
-	}
-
-	// 3. Styr ladeboksen til at lade direkte med valgte ampere
-	ctrl := e.controllerFor(ch.ID)
+	// 2. Styr ladeboksen til at lade direkte med valgte ampere
 	out := ctrl.Decide(core.ControlInput{
 		Now:           now,
 		ChargerOnline: tel.Online,

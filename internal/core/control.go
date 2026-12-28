@@ -122,6 +122,7 @@ type ControlState struct {
 	SocSeen         float64           `json:"soc_seen"`   // Seneste batteriprocent, der var ny
 	SocEnergy       float64           `json:"soc_energy"` // Målerens tal på det tidspunkt
 	OfflineSince    time.Time         `json:"offline_since"`
+	OfflineToldAt   time.Time         `json:"offline_told_at"`
 	Alerts          map[string]bool   `json:"alerts"`
 }
 
@@ -225,7 +226,15 @@ func (c *Controller) HoldForGuest() {
 	defer c.mu.Unlock()
 	if c.s.Plugged {
 		c.s.GuestHold = true
+		c.s.UserStarted = false
 	}
+}
+
+// NoteCommand husker en kommando, der er sendt uden om planen, så ladeboksen får ro til at svare på den.
+func (c *Controller) NoteCommand(a domain.Action, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.record(a, now)
 }
 
 func (c *Controller) reset() {
@@ -372,8 +381,11 @@ func (c *Controller) decide(in ControlInput) ControlOutput {
 		return hold("manual", "Manuel tilstand – EV Ledger styrer ikke laderen.")
 	}
 
-	if s.GuestHold {
+	if s.GuestHold && (s.LastCommandAt.IsZero() || in.Now.Sub(s.LastCommandAt) >= SettleWindow) {
 		c.setWant(false, in.Now)
+		if charging { // Stoppet nåede ikke igennem, da gæsteladningen sluttede
+			return c.stop("guest", 2, true, in.Now, "guest_hold", "Gæsteladningen er slut – stopper gæstens bil.")
+		}
 		return hold("guest_hold", "Gæstens bil sidder stadig i. Planen begynder igen, når kablet har været ude, eller du vælger en tilstand.")
 	}
 
@@ -711,12 +723,15 @@ func (c *Controller) alerts(in ControlInput) []Alert {
 		in.Now.Sub(s.OfflineSince) >= OfflineAlertAfter {
 		soon := !in.NextStart.IsZero() && in.NextStart.Sub(in.Now) <= time.Hour
 		if s.Want || in.WantChargeNow || soon {
+			if !s.Alerts["offline"] {
+				s.OfflineToldAt = in.Now
+			}
 			tell("offline", "Ladeboksen svarer ikke",
 				"Der er ingen forbindelse til ladeboksen, og bilen skal lade nu eller om lidt. Den går i gang, så snart der er forbindelse igen.")
 		}
 	}
-	if s.OfflineSince.IsZero() && in.ChargerOnline {
-		c.clearAlerts("offline")
+	if s.OfflineSince.IsZero() && in.ChargerOnline && in.Now.Sub(s.OfflineToldAt) > 12*time.Hour {
+		c.clearAlerts("offline") // Kommer og går forbindelsen, er én besked pr. nat nok
 	}
 
 	if s.GuestHold {
