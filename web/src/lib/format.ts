@@ -29,7 +29,16 @@ export function fmtTime(iso: string | null | undefined): string {
   if (!iso) return "–";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "–";
-  return d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
+  // Kolon som i serverens statussætninger (da-DK bruger ellers punktum).
+  return d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }).replace(".", ":");
+}
+
+/** "fre. 09:00" */
+export function fmtDayTime(iso: string | null | undefined): string {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "–";
+  return `${d.toLocaleDateString("da-DK", { weekday: "short" })} ${fmtTime(iso)}`;
 }
 
 export function fmtShortDateTime(iso: string | null | undefined): string {

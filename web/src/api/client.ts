@@ -1,4 +1,11 @@
-export type ChargeMode = "smart" | "solar_cheapest" | "solar" | "price_cap" | "now" | "pause" | "off" | "manual";
+export type ChargeMode = "smart" | "price_cap" | "now" | "pause" | "off" | "manual";
+
+/** Serverens fælles svar på "hvad sker der, og hvilken knap lyser". */
+export interface StatusView {
+  code: string;
+  text: string;
+  button: "smart" | "now" | "stop" | "manual" | "";
+}
 
 export interface User {
   id: string;
@@ -65,15 +72,6 @@ export interface Vehicle {
   last_api_sync?: string;
   supports_commands: boolean;
   color?: string;
-}
-
-export interface Circuit {
-  id: string;
-  name: string;
-  max_current_a: number;
-  max_power_w: number;
-  parent_id?: string;
-  created_at?: string;
 }
 
 export interface SolarSite {
@@ -254,21 +252,7 @@ export interface ChargeReport {
   kwh: number;
   cost: number;
   avg_price: number;
-  saved_kr: number;
   currency: string;
-}
-
-export interface AssistantSuggestion {
-  kind: string;
-  headline: string;
-  detail: string;
-  best_window_text: string;
-  best_price: number;
-  safe_window_text?: string;
-  safe_price?: number;
-  savings_kr: number;
-  can_wait_days: number;
-  lfp_tip?: string;
 }
 
 export interface ClimatePlan {
@@ -298,6 +282,7 @@ export interface VehicleView {
   /** [lat, lon]-spor for den igangværende tur */
   active_trip_route?: [number, number][];
   activity: ActivityView;
+  status?: StatusView;
   effective_target_soc: number;
   deadline?: string;
   charge_now: boolean;
@@ -306,9 +291,7 @@ export interface VehicleView {
   planned_kwh: number;
   planned_cost: number;
   blocks: PlanBlock[];
-  shadow_decision?: string;
   charge_report?: ChargeReport | null;
-  assistant?: AssistantSuggestion | null;
   chart: ChartPoint[];
 }
 
@@ -341,8 +324,8 @@ export interface ChargerView {
     updated_at: string;
   };
   active_vehicle_name?: string;
+  status?: StatusView;
   status_explain: string;
-  shadow_action?: string;
   dry_run: boolean;
 }
 
@@ -462,11 +445,16 @@ export interface EventLogEntry {
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
-    ...init,
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+      ...init,
+    });
+  } catch {
+    throw new Error("Ingen forbindelse til EV Ledger. Prøv igen.");
+  }
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -478,7 +466,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     const errMsg =
       (parsed as { detail?: string; error?: string } | null)?.detail ||
       (parsed as { error?: string } | null)?.error ||
-      `HTTP ${res.status}`;
+      `Serveren svarede med en fejl (${res.status})`;
     throw new Error(errMsg);
   }
   return parsed as T;
@@ -582,13 +570,7 @@ export const api = {
       method: "POST",
     }),
 
-  // Sikringsgrupper & Solceller/Målere
-  circuits: () => req<Circuit[]>("/api/v2/circuits"),
-  createCircuit: (body: { name: string; max_current_a: number; max_power_w?: number }) =>
-    req<Circuit>("/api/v2/circuits", { method: "POST", body: JSON.stringify(body) }),
-  deleteCircuit: (id: string) =>
-    req<{ ok: boolean }>(`/api/v2/circuits/${encodeURIComponent(id)}`, { method: "DELETE" }),
-
+  // Solceller/Målere
   solarSites: () => req<SolarSite[]>("/api/v2/solar"),
   createSolarSite: (body: Record<string, unknown>) =>
     req<SolarSite>("/api/v2/solar", { method: "POST", body: JSON.stringify(body) }),

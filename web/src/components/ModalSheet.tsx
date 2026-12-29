@@ -40,7 +40,7 @@ export function ModalSheet({ open, title, onClose, children }: Props) {
             type="button"
             onClick={onClose}
             aria-label="Luk vindue"
-            className="w-10 h-10 rounded-full flex items-center justify-center bg-[var(--surface-2)] text-[var(--ink-muted)] hover:text-[var(--ink)]"
+            className="w-11 h-11 shrink-0 rounded-full flex items-center justify-center bg-[var(--surface-2)] text-[var(--ink-muted)] hover:text-[var(--ink)]"
           >
             <X className="w-5 h-5" />
           </button>

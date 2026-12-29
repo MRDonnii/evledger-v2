@@ -9,7 +9,7 @@ interface Props {
 
 /**
  * Interaktiv SVG pris- og ladeplangraf med ægte mobil touch-scrubbing (PointerEvent),
- * synlige Y-akser selv på smal iPhone, sammenhængende "Billigst"-zone (fra backend) og SoC-linje.
+ * synlige Y-akser selv på smal iPhone, markerede ladetimer og SoC-linje.
  */
 export function PricePlanChart({ points, currency }: Props) {
   const [rangeH, setRangeH] = useState<12 | 24 | 36 | 0>(24);
@@ -43,21 +43,6 @@ export function PricePlanChart({ points, currency }: Props) {
 
   const yPrice = (price: number) => padT + plotH - (Math.max(0, price) / maxPrice) * plotH;
   const ySoc = (soc: number) => padT + plotH - (Math.max(0, Math.min(100, soc)) / 100) * plotH;
-
-  // Find sammenhængende Billigst- og Tryg-bånd (direkte fra backend!)
-  const bandRange = (pred: (p: ChartPoint) => boolean): [number, number] | null => {
-    let first = -1;
-    let last = -1;
-    visible.forEach((p, i) => {
-      if (pred(p)) {
-        if (first < 0) first = i;
-        last = i;
-      }
-    });
-    return first >= 0 ? [first, last] : null;
-  };
-  const cheapBand = bandRange((p) => p.is_cheapest);
-  const safeBand = bandRange((p) => p.is_safe);
 
   // SoC-kurve sti
   const socPath = visible
@@ -152,42 +137,6 @@ export function PricePlanChart({ points, currency }: Props) {
             {soc}%
           </text>
         ))}
-
-        {/* Tryg-bånd (hvis i dag) */}
-        {safeBand && (
-          <g>
-            <rect
-              x={padL + safeBand[0] * stepX}
-              y={padT}
-              width={(safeBand[1] - safeBand[0] + 1) * stepX}
-              height={plotH}
-              fill="var(--drive)"
-              opacity="0.10"
-              rx="4"
-            />
-            <text x={padL + safeBand[0] * stepX + 6} y={padT + 13} fontSize="11" fontWeight="600" fill="var(--drive)">
-              Tryg
-            </text>
-          </g>
-        )}
-
-        {/* Billigst sammenhængende 3t-bånd (fra backend) */}
-        {cheapBand && (
-          <g>
-            <rect
-              x={padL + cheapBand[0] * stepX}
-              y={padT}
-              width={(cheapBand[1] - cheapBand[0] + 1) * stepX}
-              height={plotH}
-              fill="var(--charge)"
-              opacity="0.13"
-              rx="4"
-            />
-            <text x={padL + cheapBand[0] * stepX + 6} y={padT + 13} fontSize="11" fontWeight="700" fill="var(--charge)">
-              Billigst
-            </text>
-          </g>
-        )}
 
         {/* Pris-søjler */}
         {visible.map((pt, i) => {
