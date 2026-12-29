@@ -234,3 +234,19 @@ func TestV1StateSpeaksLikeTheApp(t *testing.T) {
 		t.Fatalf("gæstens bil vises som husets egen: %v %v %v", box["active_vehicle_id"], box["guest_active"], car["plugged"])
 	}
 }
+
+// Home Assistant leder efter dæktrykket yderst i bilens tal, og ikke under detaljerne.
+func TestV1TelemetryHasTyrePressure(t *testing.T) {
+	bar, km, out := 2.8, 100.0, 5.0
+	raw, _ := json.Marshal(flatTelemetry(&domain.VehicleTelemetry{VehicleID: "bil", OdometerKm: &km, OutsideTempC: &out, ShiftState: "P",
+		Details: &domain.VehicleDetails{TpmsFL: &bar, DoorFL: true}}))
+	var got map[string]any
+	_ = json.Unmarshal(raw, &got)
+	details, _ := got["details"].(map[string]any)
+	if got["tpms_fl"] != 2.8 || got["odometer_km"] != 100.0 || got["shift_state"] != "P" || details["tpms_fl"] != 2.8 {
+		t.Fatalf("%s", raw)
+	}
+	if flatTelemetry(nil) != nil {
+		t.Fatal("ingen tal skal være tomt")
+	}
+}

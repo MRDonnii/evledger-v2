@@ -273,7 +273,7 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"resolved_image_url":   resolvedImg,
 			"default_image_url":    v.ImageURL,
 			"supports_commands":    v.SupportsCommands,
-			"telemetry":            vv.Telemetry,
+			"telemetry":            flatTelemetry(vv.Telemetry),
 			"climate_plan":         vv.ClimatePlan,
 			"active_trip_route":    routeOrEmpty(vv.ActiveTripRoute),
 			"deadline":             vv.Deadline,
@@ -735,4 +735,27 @@ func routeOrEmpty(route [][]float64) [][]float64 {
 		return [][]float64{}
 	}
 	return route
+}
+
+// flatTelemetry lægger også bilens detaljer (dæktryk, ladefart m.m.) yderst, for dér leder Home Assistant-integrationen efter dem.
+func flatTelemetry(t *domain.VehicleTelemetry) any {
+	if t == nil {
+		return nil
+	}
+	raw, err := json.Marshal(t)
+	if err != nil {
+		return t
+	}
+	var flat map[string]any
+	if json.Unmarshal(raw, &flat) != nil {
+		return t
+	}
+	if d, ok := flat["details"].(map[string]any); ok {
+		for k, v := range d {
+			if _, taken := flat[k]; !taken {
+				flat[k] = v
+			}
+		}
+	}
+	return flat
 }
