@@ -94,6 +94,9 @@ func (b *fakeBox) note(cmd string) {
 
 func (b *fakeBox) open() {
 	b.starts++
+	if !b.plugged {
+		return
+	}
 	if b.car.ignoreStarts > 0 {
 		b.car.ignoreStarts--
 		return
@@ -163,7 +166,9 @@ func (b *fakeBox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b.open()
 		case "506":
 			b.stops++
-			b.mode, b.finalStop = "5", true
+			if b.plugged { // En tom boks bliver ved med at være tom
+				b.mode, b.finalStop = "5", true
+			}
 		case "update":
 			b.sets++
 		default:
