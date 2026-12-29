@@ -630,7 +630,6 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
         onPress={(b) => void pressCharge(b)}
         onOpenPlan={() => setPlanOpen(true)}
         onOpenTrip={() => setTripOpen(true)}
-        onOpenGuest={state.chargers.length > 0 ? openGuest : undefined}
       />
 
       {/* Interaktiv Elpris- & Ladeplangraf */}

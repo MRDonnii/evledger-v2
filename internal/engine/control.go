@@ -22,8 +22,12 @@ type goal struct {
 	Trip     bool // En engangstur bestemmer
 }
 
-// tripTakesOver: så længe før afgang overtager en engangstur mål og tid. Indtil da gælder den normale plan hver nat.
-const tripTakesOver = 24 * time.Hour
+const (
+	// tripTakesOver: så længe før afgang overtager en engangstur mål og tid. Indtil da gælder den normale plan hver nat.
+	tripTakesOver = 24 * time.Hour
+	// tripAfterMorning: ligger en almindelig morgen mindst så længe før turen, gøres bilen klar til den først.
+	tripAfterMorning = 12 * time.Hour
+)
 
 // goalFor finder bilens gældende mål og afgang. Rækkefølgen er: engangs-afgang, mål for denne gang, ugeplan, bilens faste valg.
 func goalFor(v domain.Vehicle, now time.Time, loc *time.Location) goal {
@@ -44,7 +48,8 @@ func goalFor(v domain.Vehicle, now time.Time, loc *time.Location) goal {
 		g.Target = *v.SessionTargetSoc
 	}
 	g.Deadline = core.NextDeadline(nowLocal, readyBy)
-	if dt, err := time.Parse(time.RFC3339, v.OneTimeDeadline); v.OneTimeDeadline != "" && err == nil && dt.Sub(now) <= tripTakesOver {
+	if dt, err := time.Parse(time.RFC3339, v.OneTimeDeadline); v.OneTimeDeadline != "" && err == nil && dt.Sub(now) <= tripTakesOver &&
+		!(dt.After(now) && dt.Sub(g.Deadline) >= tripAfterMorning) { // Er der en almindelig morgen i god tid før turen, gøres den færdig først
 		if dt.After(now) {
 			g.Deadline, g.Trip = dt.In(loc), true
 		}

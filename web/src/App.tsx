@@ -174,7 +174,7 @@ export function App() {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Mobil top-bar med safe-area */}
         <header
-          className="md:hidden sticky top-0 z-30 bg-[var(--surface)] border-b border-[var(--line)] px-4 pb-2.5 flex items-center justify-between gap-2"
+          className="md:hidden sticky top-0 z-40 bg-[var(--surface)] border-b border-[var(--line)] px-4 pb-2.5 flex items-center justify-between gap-2"
           style={{ paddingTop: "calc(0.65rem + env(safe-area-inset-top))" }}
         >
           <div className="flex items-center gap-2">
@@ -269,7 +269,7 @@ export function App() {
 
       {/* Mobil bund-navigation med safe-area (ingen backdrop-filter-bug på iOS Safari) */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--surface)] border-t border-[var(--line)] grid grid-cols-6 px-1 pt-1.5"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--surface)] border-t border-[var(--line)] grid grid-cols-6 px-1 pt-1.5"
         style={{ paddingBottom: "calc(0.45rem + env(safe-area-inset-bottom))" }}
       >
         {navItems.map((item) => {
