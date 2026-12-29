@@ -19,7 +19,15 @@ import (
 type goal struct {
 	Target   float64
 	Deadline time.Time
+	Trip     bool // En engangstur bestemmer
 }
+
+const (
+	// tripTakesOver: så længe før afgang overtager en engangstur mål og tid. Indtil da gælder den normale plan hver nat.
+	tripTakesOver = 24 * time.Hour
+	// tripAfterMorning: ligger en almindelig morgen mindst så længe før turen, gøres bilen klar til den først.
+	tripAfterMorning = 12 * time.Hour
+)
 
 // goalFor finder bilens gældende mål og afgang. Rækkefølgen er: engangs-afgang, mål for denne gang, ugeplan, bilens faste valg.
 func goalFor(v domain.Vehicle, now time.Time, loc *time.Location) goal {
@@ -40,9 +48,10 @@ func goalFor(v domain.Vehicle, now time.Time, loc *time.Location) goal {
 		g.Target = *v.SessionTargetSoc
 	}
 	g.Deadline = core.NextDeadline(nowLocal, readyBy)
-	if dt, err := time.Parse(time.RFC3339, v.OneTimeDeadline); v.OneTimeDeadline != "" && err == nil {
+	if dt, err := time.Parse(time.RFC3339, v.OneTimeDeadline); v.OneTimeDeadline != "" && err == nil && dt.Sub(now) <= tripTakesOver &&
+		!ordinaryReadyBefore(v, nowLocal, dt.Add(-tripAfterMorning)) { // Er der en almindelig morgen i god tid før turen, gøres den færdig først
 		if dt.After(now) {
-			g.Deadline = dt.In(loc)
+			g.Deadline, g.Trip = dt.In(loc), true
 		}
 		// Målet gælder lidt endnu efter afgangstiden, så en ladning, der er bagud, får lov at blive færdig.
 		if v.OneTimeTargetSoc != nil && dt.Add(core.RunPastDeadline).After(now) {
@@ -50,6 +59,25 @@ func goalFor(v domain.Vehicle, now time.Time, loc *time.Location) goal {
 		}
 	}
 	return g
+}
+
+// ordinaryReadyBefore: er der en almindelig klar-tid tilbage inden latest? Hver dag slås op for sig, så svaret kun kan gå fra ja til nej.
+// Ellers kunne en ugeplan med forskellige tider lade turen tage over, slippe igen og dermed starte bilen to gange.
+func ordinaryReadyBefore(v domain.Vehicle, nowLocal, latest time.Time) bool {
+	for d := 0; d <= 1; d++ {
+		midnight := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day()+d, 0, 0, 0, 0, nowLocal.Location())
+		readyBy := v.ReadyBy
+		if v.WeekPlanEnabled && v.WeekPlanJSON != "" && v.WeekPlanJSON != "{}" {
+			if wp, _, ok := resolveWeekPlan(v.WeekPlanJSON, midnight); ok && wp != "" {
+				readyBy = wp
+			}
+		}
+		ready := core.NextDeadline(midnight.Add(-11*time.Minute), readyBy) // NextDeadline springer over de næste 10 minutter
+		if ready.After(nowLocal.Add(10*time.Minute)) && !ready.After(latest) {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultMode(v domain.Vehicle) domain.ChargeMode {
@@ -67,7 +95,7 @@ func (e *Engine) endOneTime(v *domain.Vehicle, unplugged bool, now time.Time) {
 	oneTime := v.ChargeMode == domain.ModeNow
 	if unplugged {
 		why = "kablet er taget ud"
-		oneTime = oneTime || v.ChargeMode == domain.ModePause || v.ChargeMode == domain.ModeManual
+		oneTime = oneTime || v.ChargeMode == domain.ModePause || v.ChargeMode == domain.ModeOff || v.ChargeMode == domain.ModeManual
 	}
 	if to := defaultMode(*v); oneTime && to != v.ChargeMode {
 		if ok, err := e.db.EndOneTimeMode(v.ID, string(v.ChargeMode), string(to)); err == nil && ok {
@@ -89,6 +117,19 @@ func (e *Engine) endOneTime(v *domain.Vehicle, unplugged bool, now time.Time) {
 			v.OneTimeDeadline = ""
 			v.OneTimeTargetSoc = nil
 		}
+	}
+}
+
+// endTrip fjerner en engangstur, når afgangen er vel overstået, også hvis bilen ikke var hjemme.
+func (e *Engine) endTrip(v *domain.Vehicle, now time.Time) {
+	if v.OneTimeDeadline == "" {
+		return
+	}
+	if dt, err := time.Parse(time.RFC3339, v.OneTimeDeadline); err == nil && dt.Add(core.RunPastDeadline).After(now) {
+		return
+	}
+	if e.db.ClearOneTimePlan(v.ID, v.OneTimeDeadline) == nil {
+		v.OneTimeDeadline, v.OneTimeTargetSoc = "", nil
 	}
 }
 
@@ -348,7 +389,7 @@ func (e *Engine) pluggedCharger(vehicleID string) string {
 		return ""
 	}
 	for _, ch := range chargers {
-		if ch.ActiveVehicleID == vehicleID && e.controllerFor(ch.ID).Plugged() {
+		if ch.ActiveVehicleID == vehicleID && !e.guestOn(ch.ID) && e.controllerFor(ch.ID).Plugged() {
 			return ch.ID
 		}
 	}
@@ -377,7 +418,7 @@ func (e *Engine) markUser(chargerID string, action domain.Action) {
 		return
 	}
 	if ctrl.MarkUserStop(now) {
-		e.db.AppendEvent("charge", "info", chargerID, "Planen er på hold, til du starter igen, vælger en tilstand eller tager kablet ud", "stoppet af dig", "ok")
+		e.db.AppendEvent("charge", "info", chargerID, "Ladningen er stoppet, til du trykker Smart eller Lad nu, eller kablet tages ud", "stoppet af dig", "ok")
 	}
 }
 

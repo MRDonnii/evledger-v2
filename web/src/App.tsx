@@ -19,6 +19,8 @@ export function App() {
   const [state, setState] = useState<DashboardState | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>("");
+  // Sat, når Ladeplan sender en administrator videre til ugeplanen
+  const [weekPlanFor, setWeekPlanFor] = useState<string | null>(null);
   const [sseOnline, setSseOnline] = useState(false);
   const [toast, setToast] = useState<{ msg: string; err: boolean } | null>(null);
 
@@ -134,7 +136,10 @@ export function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  setWeekPlanFor(null);
+                  setTab(item.id);
+                }}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors min-h-[42px] ${
                   active
                     ? "bg-[var(--charge-soft)] text-[var(--charge)]"
@@ -169,7 +174,7 @@ export function App() {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Mobil top-bar med safe-area */}
         <header
-          className="md:hidden sticky top-0 z-30 bg-[var(--surface)] border-b border-[var(--line)] px-4 pb-2.5 flex items-center justify-between gap-2"
+          className="md:hidden sticky top-0 z-40 bg-[var(--surface)] border-b border-[var(--line)] px-4 pb-2.5 flex items-center justify-between gap-2"
           style={{ paddingTop: "calc(0.65rem + env(safe-area-inset-top))" }}
         >
           <div className="flex items-center gap-2">
@@ -198,7 +203,7 @@ export function App() {
           <div className="bg-[var(--warn-soft)] border-b border-[var(--warn)]/25 px-4 py-2 text-xs flex items-center justify-center gap-2 text-[var(--ink)]">
             <Shield className="w-4 h-4 text-[var(--warn)] shrink-0" />
             <span>
-              <strong>Prøvekørsel (v2 Dry-Run)</strong> – beregner planer live, men sender ingen kommandoer til ladeboks eller bil.
+              <strong>Prøvekørsel</strong> – beregner planerne, men sender intet til ladeboks eller bil.
             </span>
           </div>
         )}
@@ -216,6 +221,15 @@ export function App() {
               onSelectVehicle={setSelectedVehicleId}
               onToast={showToast}
               onRefresh={() => void refreshState()}
+              onOpenWeekPlan={
+                user.role === "admin"
+                  ? () => {
+                      setWeekPlanFor(selectedVehicleId || state.vehicles[0]?.vehicle.id || "");
+                      setTab("settings");
+                      window.scrollTo(0, 0);
+                    }
+                  : undefined
+              }
             />
           ) : tab === "map" ? (
             <MapPage state={state} selectedVehicleId={selectedVehicleId} onToast={showToast} />
@@ -236,6 +250,7 @@ export function App() {
             <LogsPage />
           ) : (
             <SettingsPage
+              weekPlanFor={weekPlanFor}
               state={state}
               user={user}
               theme={theme}
@@ -254,7 +269,7 @@ export function App() {
 
       {/* Mobil bund-navigation med safe-area (ingen backdrop-filter-bug på iOS Safari) */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--surface)] border-t border-[var(--line)] grid grid-cols-6 px-1 pt-1.5"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--surface)] border-t border-[var(--line)] grid grid-cols-6 px-1 pt-1.5"
         style={{ paddingBottom: "calc(0.45rem + env(safe-area-inset-bottom))" }}
       >
         {navItems.map((item) => {
@@ -264,7 +279,10 @@ export function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setTab(item.id)}
+              onClick={() => {
+                  setWeekPlanFor(null);
+                  setTab(item.id);
+                }}
               className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl"
               style={{ color: active ? "var(--charge)" : "var(--ink-muted)" }}
             >

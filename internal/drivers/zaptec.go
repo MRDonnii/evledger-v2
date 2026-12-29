@@ -156,6 +156,13 @@ func (z *ZaptecClient) ensureTokenLocked(ctx context.Context) (string, error) {
 	return z.token, nil
 }
 
+// AskNow får næste Poll til at spørge skyen i stedet for at genbruge det sidste svar. Pausen efter fejl gælder stadig.
+func (z *ZaptecClient) AskNow() {
+	z.mu.Lock()
+	z.nextRegularPoll = time.Time{}
+	z.mu.Unlock()
+}
+
 func (z *ZaptecClient) Poll(ctx context.Context) domain.ChargerTelemetry {
 	now := z.clock().UTC()
 	if !z.Configured() {

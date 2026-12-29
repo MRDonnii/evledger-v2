@@ -136,6 +136,11 @@ func NeedKwh(soc, target, capacityKwh float64) float64 {
 	return math.Max(0, target-soc) / 100.0 * math.Max(capacityKwh, 10.0) / ChargeEff
 }
 
+// KwhToSoc er det omvendte: så mange procent giver strømmen fra laderen.
+func KwhToSoc(kwh, capacityKwh float64) float64 {
+	return kwh * ChargeEff / math.Max(capacityKwh, 10.0) * 100
+}
+
 type PlanInput struct {
 	Now          time.Time
 	Mode         domain.ChargeMode
@@ -306,6 +311,31 @@ func HasPrices(in PlanInput) bool {
 		}
 	}
 	return false
+}
+
+// UnderCap er sand, når der er timer inden afgang, som prisgrænsen giver lov til at bruge.
+func UnderCap(in PlanInput) bool {
+	return len(eligibleSlots(in)) > 0
+}
+
+// CapEnd er, hvornår prisgrænsen standser en ladning, der er i gang (nul, når der ikke gælder en).
+func CapEnd(in PlanInput) time.Time {
+	if in.Mode != domain.ModePriceCap || !allowedNow(in) {
+		return time.Time{}
+	}
+	at := in
+	for range in.PriceSlots {
+		for _, s := range in.PriceSlots {
+			if !at.Now.Before(s.Start) && at.Now.Before(s.End) {
+				at.Now = s.End
+				break
+			}
+		}
+		if !allowedNow(at) {
+			break
+		}
+	}
+	return at.Now
 }
 
 // longStretches holder prisloftet fra at starte og stoppe bilen hvert kvarter, når prisen svinger lige om loftet.

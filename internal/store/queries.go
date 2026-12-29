@@ -889,22 +889,25 @@ func (d *DB) SaveTrip(t domain.Trip) error {
 	return err
 }
 
-func (d *DB) HistoryOverview() (*domain.HistoryOverview, error) {
+func (d *DB) HistoryOverview() (*domain.HistoryOverview, error) { return d.HistoryOverviewFor("") }
+
+// HistoryOverviewFor er det samme for én bil. Tomt id = alle biler.
+func (d *DB) HistoryOverviewFor(vehicleID string) (*domain.HistoryOverview, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	ov := &domain.HistoryOverview{Months: []domain.MonthSummary{}}
-	_ = d.sql.QueryRow(`SELECT COUNT(*), COALESCE(SUM(kwh),0), COALESCE(SUM(cost),0) FROM charge_sessions`).
+	_ = d.sql.QueryRow(`SELECT COUNT(*), COALESCE(SUM(kwh),0), COALESCE(SUM(cost),0) FROM charge_sessions WHERE ?1 = '' OR vehicle_id = ?1`, vehicleID).
 		Scan(&ov.SessionsCount, &ov.TotalKwh, &ov.TotalCost)
 	if ov.TotalKwh > 0.1 {
 		ov.AvgPricePerKwh = ov.TotalCost / ov.TotalKwh
 	}
-	_ = d.sql.QueryRow(`SELECT COUNT(*), COALESCE(SUM(distance_km),0) FROM trips`).
+	_ = d.sql.QueryRow(`SELECT COUNT(*), COALESCE(SUM(distance_km),0) FROM trips WHERE ?1 = '' OR vehicle_id = ?1`, vehicleID).
 		Scan(&ov.TripsCount, &ov.TotalKm)
 
 	byMonth := make(map[string]*domain.MonthSummary)
 	sRows, err := d.sql.Query(`
 		SELECT substr(started_at, 1, 7) AS m, COUNT(*), COALESCE(SUM(kwh),0), COALESCE(SUM(cost),0)
-		FROM charge_sessions WHERE length(started_at) >= 7 GROUP BY m`)
+		FROM charge_sessions WHERE length(started_at) >= 7 AND (?1 = '' OR vehicle_id = ?1) GROUP BY m`, vehicleID)
 	if err == nil {
 		defer sRows.Close()
 		for sRows.Next() {
@@ -922,7 +925,7 @@ func (d *DB) HistoryOverview() (*domain.HistoryOverview, error) {
 	}
 	tRows, err := d.sql.Query(`
 		SELECT substr(started_at, 1, 7) AS m, COALESCE(SUM(distance_km),0)
-		FROM trips WHERE length(started_at) >= 7 GROUP BY m`)
+		FROM trips WHERE length(started_at) >= 7 AND (?1 = '' OR vehicle_id = ?1) GROUP BY m`, vehicleID)
 	if err == nil {
 		defer tRows.Close()
 		for tRows.Next() {

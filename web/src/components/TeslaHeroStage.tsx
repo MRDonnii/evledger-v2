@@ -165,7 +165,9 @@ export function TeslaHeroStage({
   const winRR = !!details.window_rr;
   const latchEngaged = Boolean(details.charge_port_open) && (details.charge_port_latch || "").toLowerCase() === "engaged";
   const effPlugged = isPlugged || isCharging || latchEngaged;
+  // Mens bilen lader, kan porten ikke røres. Sidder kablet i, låses den op.
   const chargePortOpen = !!details.charge_port_open || effPlugged;
+  const portCloses = !effPlugged && Boolean(details.charge_port_open);
   const keeper = details.climate_keeper || "off";
 
   const anyDoorOpen = doorFL || doorFR || doorRL || doorRR;
@@ -427,18 +429,19 @@ export function TeslaHeroStage({
           <TeslaMinimalIconBtn
             icon={Zap}
             label={effPlugged ? "Tilsluttet" : "Ladeport"}
-            confirmLabel={chargePortOpen ? "Luk?" : "Åbn?"}
+            confirmLabel={effPlugged ? "Lås op?" : portCloses ? "Luk?" : "Åbn?"}
             active={effPlugged || chargePortOpen}
             armed={armedKey === "stage_port"}
             armedSeconds={armedSeconds}
             armedToken={armedToken}
             busy={sendingKey === "stage_port"}
+            disabled={isCharging}
             activeColor="#22c55e"
             onClick={() =>
               onAction({
                 tileKey: "stage_port",
-                cmd: chargePortOpen ? "close_charge_port" : "open_charge_port",
-                okText: chargePortOpen ? "Ladeport lukket" : "Ladeport åbnet",
+                cmd: portCloses ? "close_charge_port" : "open_charge_port",
+                okText: effPlugged ? "Ladeport låst op" : portCloses ? "Ladeport lukket" : "Ladeport åbnet",
                 sensitive: true,
               })
             }
@@ -508,6 +511,7 @@ function TeslaMinimalIconBtn({
   armedSeconds,
   armedToken,
   busy,
+  disabled,
   activeColor,
   onClick,
 }: {
@@ -519,13 +523,14 @@ function TeslaMinimalIconBtn({
   armedSeconds: number;
   armedToken: number;
   busy: boolean;
+  disabled?: boolean;
   activeColor: string;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
-      disabled={busy}
+      disabled={busy || disabled}
       onClick={onClick}
       className="ev-press relative py-2 px-1 rounded-2xl flex flex-col items-center justify-center gap-1.5 min-h-[58px] transition-all hover:bg-white/[0.04]"
       style={{

@@ -100,24 +100,35 @@ func copenhagenNow() time.Time {
 }
 
 func deriveV1ChargeStatus(vv domain.VehicleView) string {
-	switch vv.Activity.Code {
-	case "charging":
-		return "charging"
-	case "finished":
-		return "target_reached"
-	case "waiting_cheap":
-		return "waiting_cheap"
-	case "plugged_idle":
-		if vv.Vehicle.ChargeMode == domain.ModePause || vv.Vehicle.ChargeMode == domain.ModeOff {
-			return "paused"
-		}
-		return "ready"
-	default:
-		if vv.Vehicle.Plugged {
-			return "ready"
-		}
-		return "disconnected"
+	if vv.Status.Code == "guest_charging" { // Det er gæstens bil, der lader, ikke denne
+		return "idle"
 	}
+	return v1Status(vv.Status.Code)
+}
+
+// v1Status oversætter til de ord, Home Assistant allerede kender. Alt andet bliver til "idle", og sætningen forklarer resten.
+func v1Status(code string) string {
+	switch code {
+	case "not_plugged", "scheduled_charging", "user_started", "deadline_guard", "target_reached", "waiting_cheap", "manual", "charging_now":
+		return code
+	case "waiting_trip":
+		return "waiting_cheap"
+	case "stopped", "stopping", "guest_hold":
+		return "paused"
+	case "disabled":
+		return "manual"
+	case "guest_charging", "away_charging":
+		return "charging_now"
+	}
+	return "idle"
+}
+
+// v1Mode: Home Assistant kalder Stop for "off".
+func v1Mode(m domain.ChargeMode) string {
+	if m == domain.ModePause {
+		return string(domain.ModeOff)
+	}
+	return string(m)
 }
 
 func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain.User) {
@@ -167,8 +178,14 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			}
 		}
 
+		isPlugged := v.Plugged || v.Charging
+		if vv.Telemetry != nil && vv.Telemetry.Details != nil {
+			if vv.Telemetry.Details.ChargePortOpen && strings.EqualFold(vv.Telemetry.Details.ChargePortLatch, "Engaged") {
+				isPlugged = true
+			}
+		}
 		var chargeReport any
-		if vv.ChargeReport != nil {
+		if vv.ChargeReport != nil && isPlugged && vv.Status.Code == "target_reached" {
 			r := vv.ChargeReport
 			chargeReport = map[string]any{
 				"session_id":   r.SessionID,
@@ -194,12 +211,6 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			}
 		}
 
-		isPlugged := v.Plugged || v.Charging
-		if vv.Telemetry != nil && vv.Telemetry.Details != nil {
-			if vv.Telemetry.Details.ChargePortOpen && strings.EqualFold(vv.Telemetry.Details.ChargePortLatch, "Engaged") {
-				isPlugged = true
-			}
-		}
 		resolvedImg := v.ImageURL
 		if isPlugged && strings.HasPrefix(v.ImageURL, "/api/uploads/") {
 			ext := filepath.Ext(v.ImageURL)
@@ -219,7 +230,8 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"model_name":           v.ModelName,
 			"capacity_kwh":         v.CapacityKwh,
 			"chemistry":            v.Chemistry,
-			"charge_mode":          string(v.ChargeMode),
+			"charge_mode":          v1Mode(v.ChargeMode),
+			"default_charge_mode":  v.DefaultChargeMode,
 			"charge_status":        deriveV1ChargeStatus(vv),
 			"target_soc":           v.TargetSoc,
 			"effective_target_soc": vv.EffectiveTarget,
@@ -256,7 +268,8 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"commute_config":       commuteCfg,
 			"week_plan_enabled":    v.WeekPlanEnabled,
 			"lfp_calibration_due":  false,
-			"status_text":          vv.Activity.Label,
+			"status":               vv.Status,
+			"status_text":          vv.Status.Text,
 		}
 	}
 
@@ -264,9 +277,10 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 	for _, cv := range st.Chargers {
 		c := cv.Charger
 		t := cv.Telemetry
-		statusCode := string(t.State)
-		if t.State == domain.ChargerPaused && len(st.Vehicles) > 0 {
-			statusCode = "waiting_cheap"
+		guestActive := st.Guest != nil && st.Guest.Active && st.Guest.ChargerID == c.ID
+		activeVehicle := c.ActiveVehicleID
+		if guestActive || cv.Status.Code == "guest_hold" {
+			activeVehicle = "" // Det er gæstens bil, der sidder i
 		}
 		var fault any
 		if t.FaultCode != "" {
@@ -284,7 +298,7 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"min_current":         c.MinCurrentA,
 			"phases":              c.Phases,
 			"active_phases":       t.ActivePhases,
-			"active_vehicle_id":   c.ActiveVehicleID,
+			"active_vehicle_id":   activeVehicle,
 			"active_vehicle_name": cv.ActiveVehicleName,
 			"enabled":             c.Enabled,
 			"state":               string(t.State),
@@ -292,7 +306,9 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"energy_kwh":          t.EnergyKwh,
 			"current_a":           t.CurrentA,
 			"online":              t.Online,
-			"status":              statusCode,
+			"status":              v1Status(cv.Status.Code),
+			"status_text":         cv.Status.Text,
+			"guest_active":        guestActive,
 			"status_explain":      cv.StatusExplain,
 			"dry_run":             cv.DryRun,
 			"fuse_throttled":      false,
@@ -370,22 +386,44 @@ func (s *Server) handleV1Prices(w http.ResponseWriter, _ *http.Request, _ *domai
 }
 
 func (s *Server) handleV1HistorySummary(w http.ResponseWriter, _ *http.Request, _ *domain.User) {
-	ov, err := s.db.HistoryOverview()
+	trips, _ := s.db.ListTrips(2000)
+	sessions, _ := s.db.ListSessions(2000)
+	all, err := s.v1History("", trips, sessions)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// Hver bil har sine egne tal, så den ene bil aldrig viser den andens ture og ladninger.
+	vehicles, _ := s.db.ListVehicles()
+	per := make(map[string]any, len(vehicles))
+	for _, v := range vehicles {
+		if h, err := s.v1History(v.ID, trips, sessions); err == nil {
+			per[v.ID] = h
+		}
+	}
+	all["vehicles"] = per
+	writeJSON(w, http.StatusOK, all)
+}
+
+// v1History samler historikken for én bil. Tomt id = alle biler.
+func (s *Server) v1History(vehicleID string, trips []domain.Trip, sessions []domain.ChargeSession) (map[string]any, error) {
+	ov, err := s.db.HistoryOverviewFor(vehicleID)
+	if err != nil {
+		return nil, err
 	}
 	nowLocal := copenhagenNow()
 	todayPrefix := nowLocal.Format("2006-01-02")
 	curYear := nowLocal.Format("2006")
 	prevYear := strconv.Itoa(nowLocal.Year() - 1)
 
-	trips, _ := s.db.ListTrips(50)
 	todayKm := 0.0
 	var lastTrip any
 	var odoKm any
-	for i, t := range trips {
-		if i == 0 {
+	for _, t := range trips {
+		if vehicleID != "" && t.VehicleID != vehicleID {
+			continue
+		}
+		if lastTrip == nil {
 			lastTrip = map[string]any{
 				"distance_km":    t.DistanceKm,
 				"started_at":     t.StartedAt,
@@ -403,13 +441,15 @@ func (s *Server) handleV1HistorySummary(w http.ResponseWriter, _ *http.Request, 
 		}
 	}
 
-	sessions, _ := s.db.ListSessions(500)
 	var lastCharge any
 	unpriced := 0
 	var yearKwh, prevYearKwh, prevYearCost float64
 	yearMonths := make([]map[string]any, 0, 12)
-	for i, ss := range sessions {
-		if i == 0 {
+	for _, ss := range sessions {
+		if vehicleID != "" && ss.VehicleID != vehicleID {
+			continue
+		}
+		if lastCharge == nil {
 			lastCharge = map[string]any{
 				"kwh":               math.Round(ss.Kwh*100) / 100,
 				"price":             math.Round(ss.Cost*100) / 100,
@@ -443,7 +483,7 @@ func (s *Server) handleV1HistorySummary(w http.ResponseWriter, _ *http.Request, 
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"sessions_count":        ov.SessionsCount,
 		"total_kwh":             math.Round(ov.TotalKwh*100) / 100,
 		"total_cost":            math.Round(ov.TotalCost*100) / 100,
@@ -463,7 +503,7 @@ func (s *Server) handleV1HistorySummary(w http.ResponseWriter, _ *http.Request, 
 			"unpriced":          unpriced,
 			"months":            yearMonths,
 		},
-	})
+	}, nil
 }
 
 func (s *Server) handleV1Checks(w http.ResponseWriter, _ *http.Request, _ *domain.User) {

@@ -348,6 +348,7 @@ func (s *Server) handleCreateVehicle(w http.ResponseWriter, r *http.Request, u *
 		RFIDTag:              strings.TrimSpace(body.RFIDTag),
 		Priority:             1,
 		ChargeMode:           domain.ModeSmart,
+		DefaultChargeMode:    string(domain.ModeSmart),
 		PlanStrategy:         "daily",
 		TargetSoc:            tgt,
 		MinSoc:               minSoc,

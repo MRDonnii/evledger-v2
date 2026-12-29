@@ -131,26 +131,26 @@ func (g *CommandGovernor) Allow(chargerID string, action domain.Action, priority
 	// Fejl-backoff (priority må dog altid stoppe i nødsituation)
 	if !priority && now.Before(st.backoffTil) {
 		rem := int(st.backoffTil.Sub(now).Seconds())
-		return Decision{Allowed: false, Reason: fmt.Sprintf("fejl-backoff aktiv (%ds tilbage)", rem), Code: "backoff"}
+		return Decision{Allowed: false, Reason: fmt.Sprintf("ladeboksen svarede med en fejl, næste forsøg om %d sekunder", rem), Code: "backoff"}
 	}
 
 	// Genstart: højst 1 pr. 30 min
 	if action == domain.ActionRestart {
 		if !st.lastRestart.IsZero() && now.Sub(st.lastRestart) < RestartCooldown {
-			return Decision{Allowed: false, Reason: "genstart spærret (maks 1 pr. 30 min)", Code: "restart"}
+			return Decision{Allowed: false, Reason: "boksen kan højst genstartes én gang hver halve time", Code: "restart"}
 		}
 	}
 
 	// Timebudget (gælder alt undtagen akut bruger-stop)
 	if len(st.history) >= MaxTotalPerHour && !(priority && action == domain.ActionStop) {
-		return Decision{Allowed: false, Reason: fmt.Sprintf("timebudget nået (%d/t)", MaxTotalPerHour), Code: "hour"}
+		return Decision{Allowed: false, Reason: fmt.Sprintf("der er allerede sendt %d beskeder til ladeboksen den sidste time", MaxTotalPerHour), Code: "hour"}
 	}
 
 	isToggle := action == domain.ActionStart || action == domain.ActionStop || action == domain.ActionRestart
 	if isToggle {
 		// Anti-toggle cooldown mellem modsat start <-> stop
 		if !priority && !st.lastToggle.IsZero() && st.lastAction != action && now.Sub(st.lastToggle) < AntiToggleCooldown {
-			return Decision{Allowed: false, Reason: "anti-toggle pause (5 min mellem start og stop)", Code: "toggle"}
+			return Decision{Allowed: false, Reason: "der skal gå 5 minutter mellem start og stop", Code: "toggle"}
 		}
 		cnt30, cnt5 := 0, 0
 		c30 := now.Add(-30 * time.Minute)
@@ -166,10 +166,10 @@ func (g *CommandGovernor) Allow(chargerID string, action domain.Action, priority
 			}
 		}
 		if cnt30 >= MaxStartStopPer30m && !(priority && action == domain.ActionStop) {
-			return Decision{Allowed: false, Reason: fmt.Sprintf("nødbremse: %d start/stop på 30 min", cnt30), Code: "brake30"}
+			return Decision{Allowed: false, Reason: fmt.Sprintf("der er startet og stoppet %d gange på en halv time", cnt30), Code: "brake30"}
 		}
 		if cnt5 >= MaxStartStopPer5m && !priority {
-			return Decision{Allowed: false, Reason: fmt.Sprintf("nødbremse: %d start/stop på 5 min", cnt5), Code: "brake5"}
+			return Decision{Allowed: false, Reason: fmt.Sprintf("der er startet og stoppet %d gange på 5 minutter", cnt5), Code: "brake5"}
 		}
 	}
 

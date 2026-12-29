@@ -115,7 +115,14 @@ func (d *DB) ImportFromV1(v1DBPath string) (*ImportSummary, error) {
 				&v.ImageURL, &v.APIDriver, &v.HAConfigJSON,
 				&v.CommuteConfigJSON, &v.LastAPISync, &v.Color,
 			) == nil {
-				v.ChargeMode = domain.ChargeMode(mode)
+				v.ChargeMode, v.DefaultChargeMode = domain.ChargeMode(mode), string(domain.ModeSmart)
+				switch v.ChargeMode {
+				case domain.ModePriceCap:
+					v.DefaultChargeMode = mode
+				case domain.ModeSmart, domain.ModeNow, domain.ModePause, domain.ModeOff, domain.ModeManual:
+				default: // Solladning findes ikke i v2
+					v.ChargeMode = domain.ModeSmart
+				}
 				v.ModelName = prettyModelName(v.ModelKey)
 				v.WeekPlanEnabled = wpEn != 0
 				v.Plugged = plugged != 0
@@ -291,7 +298,7 @@ func (d *DB) ImportFromV1(v1DBPath string) (*ImportSummary, error) {
 		rows.Close()
 	}
 
-	d.AppendEvent("system", "info", "", "Importerede data fra EV Ledger v1 (Dry-Run aktiveret)", "import_v1",
+	d.AppendEvent("system", "info", "", "Importerede data fra EV Ledger v1 (prøvekørsel er slået til)", "import_v1",
 		FormatCountSummary(sum.Users, sum.Vehicles, sum.Chargers, sum.Sessions, sum.Trips))
 	return sum, nil
 }
