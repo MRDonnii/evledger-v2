@@ -18,7 +18,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.24"
+const AppVersion = "2.0.0-beta.25"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -524,7 +524,13 @@ func (e *Engine) Tick(ctx context.Context) {
 		vt := vehTelems[v.ID]
 		e.endTrip(v, now)
 		awayFromHome := vt != nil && vt.IsHome != nil && !*vt.IsHome
+		asleep := vt != nil && !vt.Awake && followsTesla(*v)
+		wasPlugged, wasCharging := v.Plugged, v.Charging
 		for _, ch := range chargers {
+			// Bruger en gæst ladeboksen, sidder husets egen bil ikke i den. Kun bilens egen friske melding kan sige andet.
+			if ch.ActiveVehicleID == v.ID && !awayFromHome && e.guestsCar(ch.ID) && (asleep || v.APIDriver == "manual") {
+				v.Plugged, v.Charging = false, false
+			}
 			// Er det gæstens bil, der sidder i, siger ladeboksen intet om husets egen
 			if ch.ActiveVehicleID == v.ID && !awayFromHome && !e.guestsCar(ch.ID) {
 				ct := chargerTels[ch.ID]
@@ -538,12 +544,25 @@ func (e *Engine) Tick(ctx context.Context) {
 						v.Charging = false
 					case domain.ChargerDisconnected:
 						// Hvis bilen ikke melder aktiv ladning ude (fx supercharger), er den frakoblet hjemme
-						if !v.Charging {
+						if !v.Charging || asleep {
 							v.Plugged = false
+							v.Charging = false
+						}
+						if asleep && vt.Details != nil && vt.Details.ChargePortOpen {
+							// Bilen lukker selv porten, når kablet er ude, men melder det først, når den vågner
+							d := *vt.Details
+							d.ChargePortOpen, d.ChargePortLatch = false, ""
+							tel := *vt
+							tel.Details = &d
+							vt = &tel
+							vehTelems[v.ID] = vt
 						}
 					}
 				}
 			}
+		}
+		if v.Plugged != wasPlugged || v.Charging != wasCharging {
+			_ = e.db.UpdateVehicleLive(*v)
 		}
 		if tel := vehTelems[v.ID]; tel != nil {
 			e.sessions.ObserveVehicle(e.db, now, *v, *tel, dryRun)
@@ -1000,10 +1019,11 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 				if res.RangeKm != nil {
 					v.RangeKm = res.RangeKm
 				}
-				if res.Plugged != nil {
+				// Sover bilen, er dens kabelmelding gammel. Så gælder det, ladeboksen sidst sagde.
+				if res.Awake && res.Plugged != nil {
 					v.Plugged = *res.Plugged
 				}
-				if res.Charging != nil {
+				if res.Awake && res.Charging != nil {
 					v.Charging = *res.Charging
 				}
 				if res.Awake && res.Soc != nil {

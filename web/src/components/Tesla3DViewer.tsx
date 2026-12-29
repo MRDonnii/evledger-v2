@@ -69,6 +69,16 @@ const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; targ
   top: { pos: [0.0, 6.95, 0.30], target: [0.0, 0.4, 0.0] },
 };
 
+// Uden ladestander er der intet at gøre plads til, så bilen står midt i billedet.
+const SOLO_PRESETS: Partial<typeof CAMERA_PRESETS> = {
+  front_left: { pos: [-3.86, 2.26, -4.14], target: [0, 0.48, 0] },
+  rear_left: { pos: [-3.75, 1.86, 4.07], target: [0, 0.58, 0] },
+};
+
+function framing(preset: CameraPreset, withStand: boolean) {
+  return (!withStand && SOLO_PRESETS[preset]) || CAMERA_PRESETS[preset];
+}
+
 function fovForAspect(aspect: number): number {
   if (aspect >= 1.65) return 35;
   return Math.min(48, 35 * Math.pow(1.65 / Math.max(aspect, 1.0), 0.78));
@@ -344,19 +354,23 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
     isTop: false,
   });
 
+  const hasStand = state.isPlugged || state.isCharging;
+  const framed = useRef(hasStand);
+
   const [loadingScene, setLoadingScene] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (cameraTrigger <= 0) return;
-    const p = CAMERA_PRESETS[cameraPreset];
+    if (cameraTrigger <= 0 && framed.current === hasStand) return;
+    framed.current = hasStand;
+    const p = framing(cameraPreset, hasStand);
     camGoalRef.current = {
       pos: new THREE.Vector3(...p.pos),
       target: new THREE.Vector3(...p.target),
       active: true,
       isTop: cameraPreset === "top",
     };
-  }, [cameraPreset, cameraTrigger]);
+  }, [cameraPreset, cameraTrigger, hasStand]);
 
   useEffect(() => {
     if (!modelInfo.exists || !modelInfo.model_url) return;
@@ -392,10 +406,11 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
     let studioEnvRT: THREE.WebGLRenderTarget | null = null;
 
     const camera = new THREE.PerspectiveCamera(fovForAspect(w / h), w / h, 0.08, 60);
-    camera.position.set(...CAMERA_PRESETS.front_left.pos);
+    const start = framing(cameraPreset, framed.current);
+    camera.position.set(...start.pos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(...CAMERA_PRESETS.front_left.target);
+    controls.target.set(...start.target);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.enablePan = false;

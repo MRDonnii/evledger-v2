@@ -128,13 +128,8 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
     statusCode === "guest_charging" ||
     statusCode === "guest_hold" ||
     Boolean(activeGuest && chargerView && activeGuest.charger_id === chargerView.charger.id);
-  const latchEngaged = Boolean(tel?.details?.charge_port_open) && (tel?.details?.charge_port_latch || "").toLowerCase() === "engaged";
-  const awayFromHome = tel?.is_home === false;
-  const isPlugged =
-    v.plugged ||
-    v.charging ||
-    latchEngaged ||
-    (!awayFromHome && !guestOnCharger && chargerView && !["disconnected", "unknown", "offline"].includes(chargerView.telemetry.state));
+  // Serveren har allerede sammenholdt bil og ladeboks. En sovende bils egen melding er gammel og bruges ikke her.
+  const isPlugged = v.plugged || v.charging;
   // Serveren ved, om kablet er ude, eller bilen lader et andet sted.
   const pluggedHome =
     Boolean(isPlugged) && !["not_plugged", "away_charging"].includes(statusCode) && !statusCode.startsWith("guest_");

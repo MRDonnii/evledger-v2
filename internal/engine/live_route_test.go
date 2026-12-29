@@ -37,15 +37,16 @@ func TestLiveRouteAccumulatesFiltersAndClears(t *testing.T) {
 	}
 }
 
-func TestLiveRouteKeepsNewest500(t *testing.T) {
+// En lang tur udtyndes, men skal stadig gå fra start til slut.
+func TestLiveRouteKeepsWholeTrip(t *testing.T) {
 	st := NewSessionTracker()
 	t0 := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
 	var got [][]float64
-	for i := 0; i < 520; i++ {
-		got = st.ObserveRoute(t0.Add(time.Duration(i)*5*time.Second), "v1", telAt(55+float64(i)*0.001, 10.5, "D"))
+	for i := 0; i < 5000; i++ {
+		got = st.ObserveRoute(t0.Add(time.Duration(i)*5*time.Second), "v1", telAt(50+float64(i)*0.001, 10.5, "D"))
 	}
-	if len(got) != 500 || got[499][0] != 55+519*0.001 || got[0][0] != 55+20*0.001 {
-		t.Fatalf("forventede de 500 nyeste, fik %d (%v .. %v)", len(got), got[0], got[len(got)-1])
+	if len(got) > liveRouteMaxPoints || len(got) < liveRouteMaxPoints/2 || got[0][0] != 50 || got[len(got)-1][0] != 50+4999*0.001 {
+		t.Fatalf("turen mangler start eller slut: %d punkter (%v .. %v)", len(got), got[0], got[len(got)-1])
 	}
 }
 

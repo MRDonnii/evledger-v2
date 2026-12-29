@@ -1581,6 +1581,7 @@ func (s *Server) handleMapTrips(w http.ResponseWriter, r *http.Request, _ *domai
 		limit = 100
 	}
 	trips, _ := s.db.ListTrips(limit)
+	_ = s.db.AttachTripRoutes(trips)
 	st := s.eng.State()
 	vehicles := make([]map[string]any, 0, len(st.Vehicles))
 	for _, vv := range st.Vehicles {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Car,
   ExternalLink,
   Loader2,
   LocateFixed,
@@ -8,18 +9,21 @@ import {
   Navigation,
   Plus,
   RefreshCw,
+  Route,
   Satellite,
   Search,
   X,
   Zap,
 } from "lucide-react";
-import { api, type DashboardState, type MapChargerStation, type VehicleView } from "../api/client";
-import { CarMarker, RouteLayer, StationLayer, TileLayer, tileGrid, useGlide, type MapStyle } from "../components/MapLayers";
-import { fmtKm, fmtPrice, fmtTime } from "../lib/format";
+import { api, type DashboardState, type MapChargerStation, type Trip, type VehicleView } from "../api/client";
+import { CarMarker, RouteLayer, StationLayer, TileLayer, TripLayer, tileGrid, useGlide, type MapStyle } from "../components/MapLayers";
+import { fmtDuration, fmtKm, fmtPrice, fmtTime } from "../lib/format";
 import {
   distanceKm,
   FAST_KW,
+  fitPoints,
   fromPx,
+  hasRoute,
   isSupercharger,
   kmPerPx,
   matchesFilter,
@@ -27,6 +31,7 @@ import {
   MIN_ZOOM,
   stationColor,
   toPx,
+  tripPoints,
   type LatLon,
   type StationKind,
 } from "../lib/mapGeo";
@@ -37,16 +42,24 @@ interface Props {
   onToast: (msg: string, isError?: boolean) => void;
 }
 
+type MapMode = "car" | "trips" | "chargers";
+
 interface MapPrefs {
-  chargers: boolean;
+  mode: MapMode;
   style: MapStyle;
   kind: StationKind;
   fast: boolean;
 }
 
 const PREFS_KEY = "evledger_map";
-const DEFAULT_PREFS: MapPrefs = { chargers: true, style: "dark", kind: "all", fast: false };
+const DEFAULT_PREFS: MapPrefs = { mode: "car", style: "dark", kind: "all", fast: false };
+const NO_TRIPS: Trip[] = [];
 const DENMARK: LatLon = { lat: 56.15, lon: 10.2 };
+const MODES: { id: MapMode; label: string; icon: typeof Car }[] = [
+  { id: "car", label: "Bilen", icon: Car },
+  { id: "trips", label: "Ture", icon: Route },
+  { id: "chargers", label: "Ladestandere", icon: Zap },
+];
 const KINDS: { id: StationKind; label: string }[] = [
   { id: "all", label: "Alle" },
   { id: "supercharger", label: "Supercharger" },
@@ -89,7 +102,7 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
   const car = useGlide(target);
 
   const [prefs, setPrefs] = useState(loadPrefs);
-  const [zoom, setZoom] = useState(driving ? 15 : 13);
+  const [zoom, setZoom] = useState(driving ? 15 : 14);
   const [follow, setFollow] = useState(true);
   const [manualCenter, setManualCenter] = useState<LatLon>(target ?? DENMARK);
   const center = follow && car ? car : manualCenter;
@@ -103,6 +116,8 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
 
+  const showChargers = prefs.mode === "chargers";
+  const showTrips = prefs.mode === "trips";
   const updatePrefs = (patch: Partial<MapPrefs>) => setPrefs((p) => ({ ...p, ...patch }));
   useEffect(() => {
     try {
@@ -183,10 +198,10 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
   );
 
   useEffect(() => {
-    if (prefs.chargers) void fetchChargers(prefs.kind, prefs.fast, activeQuery);
+    if (showChargers) void fetchChargers(prefs.kind, prefs.fast, activeQuery);
     // En tømt søgning efter et by-opslag må ikke hente igen; det klares af udsnittet herunder
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefs.chargers, prefs.kind, prefs.fast, fetchChargers]);
+  }, [showChargers, prefs.kind, prefs.fast, fetchChargers]);
 
   // Hent igen når udsnittet når ud over det hentede område. Sker ikke under en tekstsøgning, så træfferne bliver stående.
   const scale = kmPerPx(center.lat, zoom);
@@ -196,10 +211,10 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
     distanceKm(fetched.current.center, center) >
       Math.max(Math.min(box.w, box.h) * 0.3 * scale, fetched.current.radius - halfDiagonal(box) * scale);
   useEffect(() => {
-    if (!prefs.chargers || !moved || activeQuery) return;
+    if (!showChargers || !moved || activeQuery) return;
     const t = window.setTimeout(() => void fetchChargers(prefs.kind, prefs.fast, ""), 450);
     return () => window.clearTimeout(t);
-  }, [moved, zoom, prefs.chargers, prefs.kind, prefs.fast, activeQuery, fetchChargers]);
+  }, [moved, zoom, showChargers, prefs.kind, prefs.fast, activeQuery, fetchChargers]);
 
   const search = (q: string) => {
     setActiveQuery(q);
@@ -211,7 +226,7 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
     () => stations.filter((st) => matchesFilter(st, prefs.kind, prefs.fast)),
     [stations, prefs.kind, prefs.fast],
   );
-  const shownStation = prefs.chargers && selected && matchesFilter(selected, prefs.kind, prefs.fast) ? selected : null;
+  const shownStation = showChargers && selected && matchesFilter(selected, prefs.kind, prefs.fast) ? selected : null;
 
   // --- Live kørespor ---
   const [trail, setTrail] = useState<{ vehicleId: string; points: [number, number][] }>({ vehicleId: "", points: [] });
@@ -229,6 +244,62 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
   const serverRoute = view?.active_trip_route ?? [];
   // Serveren kender hele turen. Browserens eget spor bruges kun, hvis serveren ikke har et.
   const route = serverRoute.length > 0 ? serverRoute : trail.vehicleId === vehicleId ? trail.points : [];
+
+  // --- Kørte ture ---
+  const [trips, setTrips] = useState<Trip[] | null>(null);
+  const [tripsFailed, setTripsFailed] = useState(false);
+  const [day, setDay] = useState("");
+  const [tripId, setTripId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!showTrips) return;
+    let gone = false;
+    api
+      .mapTrips()
+      .then((res) => {
+        if (gone) return;
+        setTrips(res.trips ?? []);
+        setTripsFailed(false);
+      })
+      .catch(() => !gone && setTripsFailed(true));
+    return () => {
+      gone = true;
+    };
+    // En ny tur er gemt, kort efter bilen er holdt op med at køre
+  }, [showTrips, driving, serverRoute.length === 0]);
+  const days = useMemo(() => {
+    const map = new Map<string, Trip[]>();
+    for (const t of trips ?? []) {
+      if (t.vehicle_id !== vehicleId || tripPoints(t).length < 2) continue;
+      const key = new Date(t.started_at).toLocaleDateString("sv-SE");
+      map.set(key, [t, ...(map.get(key) ?? [])]);
+    }
+    return [...map.entries()].slice(0, 31);
+  }, [trips, vehicleId]);
+  const [shownDay, dayTrips] = days.find(([key]) => key === day) ?? days[0] ?? ["", NO_TRIPS];
+  const shownTripId = dayTrips.some((t) => t.id === tripId) ? tripId : null;
+  // Vis hele dagen, eller kun den valgte tur, i den frie plads mellem knapperne og listen
+  const fitKey = showTrips ? `${shownDay}|${shownTripId}|${box.w}x${box.h}` : "";
+  useEffect(() => {
+    if (!fitKey) return;
+    const chosen = shownTripId ? dayTrips.filter((t) => t.id === shownTripId) : dayTrips;
+    const bottom = Math.min(290, box.h * 0.5);
+    const fit = fitPoints(chosen.flatMap(tripPoints), box.w - 130, box.h - bottom - 120);
+    if (!fit) return;
+    const c = toPx(fit.center, fit.zoom);
+    setFollow(false);
+    setZoom(fit.zoom);
+    setManualCenter(fromPx({ x: c.x, y: c.y + (bottom - 60) / 2 }, fit.zoom));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitKey]);
+
+  const changeMode = (mode: MapMode) => {
+    setSelected(null);
+    setTripId(null);
+    updatePrefs({ mode });
+    if (mode === "trips") return;
+    if (car) setFollow(true);
+    setZoom(mode === "car" ? (driving ? 15 : 14) : 12);
+  };
 
   // --- Panorering og zoom ---
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -356,10 +427,13 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
               originX={originX}
               originY={originY}
             />
-            {car && target && route.length > 0 && (
+            {showTrips && (
+              <TripLayer trips={dayTrips} selectedId={shownTripId} zoom={zoom} originX={originX} originY={originY} onSelect={setTripId} />
+            )}
+            {!showTrips && car && target && route.length > 0 && (
               <RouteLayer route={route} head={car} target={target} zoom={zoom} origin={{ x: originX, y: originY }} />
             )}
-            {prefs.chargers && (
+            {showChargers && (
               <StationLayer
                 stations={visible}
                 zoom={zoom}
@@ -384,7 +458,27 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
 
         {/* Betjening oven på kortet */}
         <div className="absolute inset-0 z-40 flex flex-col gap-3 p-3 pointer-events-none">
-          {prefs.chargers && (
+          <div
+            role="group"
+            aria-label="Vis på kortet"
+            className="pointer-events-auto self-center w-full max-w-md flex p-1 rounded-2xl bg-zinc-900/95 border border-white/10 shadow-lg"
+          >
+            {MODES.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={prefs.mode === id}
+                onClick={() => changeMode(id)}
+                className={`ev-press flex-1 min-h-[44px] px-2 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
+                  prefs.mode === id ? "bg-white text-zinc-900" : "text-zinc-300 hover:text-white"
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                {label}
+              </button>
+            ))}
+          </div>
+          {showChargers && (
             <div className="flex flex-col sm:flex-row gap-2 [&>*]:pointer-events-auto">
               <form
                 onSubmit={(e) => {
@@ -453,7 +547,7 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
 
           <div className="flex-1 min-h-0 flex items-end justify-between gap-3">
             <div className="flex flex-col items-start gap-1.5">
-              {prefs.chargers && (
+              {showChargers && (
                 <span className="px-2.5 py-1 rounded-full bg-zinc-900/90 text-[11px] font-semibold text-zinc-200 tabular flex items-center gap-1.5">
                   {loading && <Loader2 className="w-3 h-3 animate-spin" />}
                   {totalInRadius > stations.length
@@ -466,17 +560,6 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
               </span>
             </div>
             <div className="flex flex-col gap-2 [&>*]:pointer-events-auto">
-              <MapButton
-                label={prefs.chargers ? "Skjul ladestandere" : "Vis ladestandere"}
-                active={prefs.chargers}
-                activeClass="bg-[#e31937] text-white border-transparent"
-                onClick={() => {
-                  setSelected(null);
-                  updatePrefs({ chargers: !prefs.chargers });
-                }}
-              >
-                <Zap className="w-5 h-5 fill-current" />
-              </MapButton>
               <MapButton
                 label={prefs.style === "dark" ? "Skift til satellit" : "Skift til mørkt kort"}
                 onClick={() => updatePrefs({ style: prefs.style === "dark" ? "satellite" : "dark" })}
@@ -503,7 +586,20 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
           </div>
 
           <div className="pointer-events-auto w-full sm:max-w-md sm:mx-auto">
-            {shownStation ? (
+            {showTrips ? (
+              <TripsCard
+                loading={trips == null && !tripsFailed}
+                failed={tripsFailed && trips == null}
+                days={days}
+                day={shownDay}
+                tripId={shownTripId}
+                onDay={(d) => {
+                  setDay(d);
+                  setTripId(null);
+                }}
+                onTrip={(id) => setTripId(id === shownTripId ? null : id)}
+              />
+            ) : shownStation ? (
               <StationCard
                 key={shownStation.id}
                 station={shownStation}
@@ -517,7 +613,7 @@ export function MapPage({ state, selectedVehicleId, onToast }: Props) {
         </div>
       </section>
 
-      {prefs.chargers && (
+      {showChargers && (
         <section className="ev-panel p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -632,6 +728,89 @@ function MapButton({ label, onClick, active, activeClass = "", children }: MapBu
   );
 }
 
+interface TripsCardProps {
+  loading: boolean;
+  failed: boolean;
+  days: [string, Trip[]][];
+  day: string;
+  tripId: string | null;
+  onDay: (day: string) => void;
+  onTrip: (id: string) => void;
+}
+
+function dayLabel(day: string): string {
+  const date = (offset: number) => new Date(Date.now() - offset * 86_400_000).toLocaleDateString("sv-SE");
+  if (day === date(0)) return "I dag";
+  if (day === date(1)) return "I går";
+  return new Date(`${day}T12:00:00`).toLocaleDateString("da-DK", { weekday: "short", day: "numeric", month: "short" });
+}
+
+function TripsCard({ loading, failed, days, day, tripId, onDay, onTrip }: TripsCardProps) {
+  const trips = days.find(([key]) => key === day)?.[1] ?? [];
+  const km = trips.reduce((sum, t) => sum + t.distance_km, 0);
+  return (
+    <div className="ev-sheet-up rounded-3xl bg-[#17181a]/95 border border-white/10 p-4 shadow-2xl">
+      {days.length === 0 ? (
+        <p className="text-sm text-zinc-300 text-center py-2">
+          {loading ? "Henter ture…" : failed ? "Turene kunne ikke hentes. Prøv igen om lidt." : "Der er ingen ture med position endnu."}
+        </p>
+      ) : (
+        <>
+          <div className="flex gap-1.5 overflow-x-auto -mx-4 px-4 pb-1" style={{ scrollbarWidth: "none" }}>
+            {days.map(([key]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={key === day}
+                onClick={() => onDay(key)}
+                className={`ev-press shrink-0 min-h-[44px] px-3.5 rounded-xl text-[13px] font-semibold ${
+                  key === day ? "bg-sky-600 text-white" : "bg-white/10 text-zinc-200"
+                }`}
+              >
+                {dayLabel(key)}
+              </button>
+            ))}
+          </div>
+          <div className="mt-2.5 mb-1 text-xs text-zinc-300 tabular">
+            {trips.length} {trips.length === 1 ? "tur" : "ture"} · {fmtDistance(km)}
+          </div>
+          <div className="max-h-[148px] overflow-y-auto -mx-2">
+            {trips.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={t.id === tripId}
+                onClick={() => onTrip(t.id)}
+                className={`w-full min-h-[48px] px-2 py-1.5 rounded-xl flex items-center gap-3 text-left tabular ${
+                  t.id === tripId ? "bg-sky-500/20" : "hover:bg-white/5"
+                }`}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold">
+                    {fmtTime(t.started_at)}–{fmtTime(t.ended_at)}
+                  </span>
+                  <span className="block text-[11px] text-zinc-400">
+                    {fmtDuration(t.started_at, t.ended_at)}
+                    {!hasRoute(t) && " · kun start og slut er gemt"}
+                  </span>
+                </span>
+                <span className="text-right shrink-0">
+                  <span className="block text-sm font-bold">{fmtDistance(t.distance_km)}</span>
+                  {t.start_soc != null && t.end_soc != null && (
+                    <span className="block text-[11px] text-zinc-400">
+                      {Math.round(t.start_soc)} → {Math.round(t.end_soc)} %
+                    </span>
+                  )}
+                </span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 interface VehicleCardProps {
   view: VehicleView;
   hasGps: boolean;
@@ -677,6 +856,18 @@ function VehicleCard({ view, hasGps, driving, live, speed }: VehicleCardProps) {
         </div>
         <div className="text-sm text-zinc-300">{fmtKm(vehicle.range_km)}</div>
       </div>
+      {hasGps && !driving && (
+        <a
+          href={`https://maps.apple.com/?daddr=${telemetry?.latitude},${telemetry?.longitude}`}
+          target="_blank"
+          rel="noreferrer"
+          aria-label="Find vej til bilen"
+          title="Find vej til bilen"
+          className="ev-press w-11 h-11 shrink-0 rounded-full bg-sky-600 text-white flex items-center justify-center"
+        >
+          <Navigation className="w-5 h-5" />
+        </a>
+      )}
     </div>
   );
 }

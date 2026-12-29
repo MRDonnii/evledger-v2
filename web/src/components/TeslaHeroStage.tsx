@@ -163,8 +163,7 @@ export function TeslaHeroStage({
   const winFR = !!details.window_fr;
   const winRL = !!details.window_rl;
   const winRR = !!details.window_rr;
-  const latchEngaged = Boolean(details.charge_port_open) && (details.charge_port_latch || "").toLowerCase() === "engaged";
-  const effPlugged = isPlugged || isCharging || latchEngaged;
+  const effPlugged = isPlugged || isCharging;
   // Mens bilen lader, kan porten ikke røres. Sidder kablet i, låses den op.
   const chargePortOpen = !!details.charge_port_open || effPlugged;
   const portCloses = !effPlugged && Boolean(details.charge_port_open);

@@ -94,7 +94,7 @@ type SessionTracker struct {
 }
 
 const (
-	liveRouteMaxPoints = 500             // Nyeste punkter bevares
+	liveRouteMaxPoints = 1000            // Derefter udtyndes sporet, så hele turen bevares
 	liveRouteMinMoveM  = 15.0            // Filtrerer GPS-støj ved holdt stille
 	liveRouteEndAfter  = 2 * time.Minute // Samme grænse som når turen gemmes
 )
@@ -435,6 +435,7 @@ func (st *SessionTracker) ObserveVehicle(db *store.DB, now time.Time, v domain.V
 					StartLon:        cur.StartLon,
 					EndLat:          cur.LastLat,
 					EndLon:          cur.LastLon,
+					Route:           st.routeCopy(v.ID),
 				})
 			}
 			delete(st.trips, v.ID)
@@ -470,11 +471,29 @@ func (st *SessionTracker) ObserveRoute(now time.Time, vehicleID string, tel *dom
 		if n == 0 || distanceMeters(r.points[n-1][0], r.points[n-1][1], lat, lon) >= liveRouteMinMoveM {
 			r.points = append(r.points, []float64{lat, lon})
 			if len(r.points) > liveRouteMaxPoints {
-				r.points = append([][]float64(nil), r.points[len(r.points)-liveRouteMaxPoints:]...)
+				r.points = thinRoute(r.points)
 			}
 		}
 	}
 	return append([][]float64(nil), r.points...)
+}
+
+// routeCopy giver turens spor til databasen. Kaldes med låsen taget.
+func (st *SessionTracker) routeCopy(vehicleID string) [][]float64 {
+	r := st.routes[vehicleID]
+	if r == nil || len(r.points) < 2 {
+		return nil
+	}
+	return append([][]float64(nil), r.points...)
+}
+
+// thinRoute fjerner hvert andet punkt, så en lang tur beholder både start og slut.
+func thinRoute(p [][]float64) [][]float64 {
+	out := make([][]float64, 0, len(p)/2+2)
+	for i := 0; i < len(p)-1; i += 2 {
+		out = append(out, p[i])
+	}
+	return append(out, p[len(p)-1])
 }
 
 func distanceMeters(lat1, lon1, lat2, lon2 float64) float64 {

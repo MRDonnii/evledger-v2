@@ -1,4 +1,4 @@
-import type { MapChargerStation } from "../api/client";
+import type { MapChargerStation, Trip } from "../api/client";
 
 export interface LatLon {
   lat: number;
@@ -55,4 +55,29 @@ export function matchesFilter(st: MapChargerStation, kind: StationKind, fastOnly
 export function stationColor(st: MapChargerStation): string {
   if (isSupercharger(st)) return "#e31937";
   return (st.max_kw ?? 0) >= FAST_KW ? "#0284c7" : "#15803d";
+}
+
+export function hasRoute(trip: Trip): boolean {
+  return (trip.route?.length ?? 0) > 1;
+}
+
+/** Turens vej, eller kun start og slut, hvis vejen ikke er gemt. Tom, når turen ingen positioner har. */
+export function tripPoints(trip: Trip): LatLon[] {
+  if (hasRoute(trip)) return trip.route!.map(([lat, lon]) => ({ lat, lon }));
+  const { start_lat: a, start_lon: b, end_lat: c, end_lon: d } = trip;
+  if (!a || !b || !c || !d) return [];
+  return [{ lat: a, lon: b }, { lat: c, lon: d }];
+}
+
+/** Det tætteste zoomtrin, hvor alle punkter kan ses på `w` x `h` px. */
+export function fitPoints(points: LatLon[], w: number, h: number): { center: LatLon; zoom: number } | null {
+  if (points.length === 0) return null;
+  for (let zoom = 16; ; zoom--) {
+    const px = points.map((p) => toPx(p, zoom));
+    const xs = px.map((p) => p.x);
+    const ys = px.map((p) => p.y);
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    if (zoom <= MIN_ZOOM || (x1 - x0 <= w && y1 - y0 <= h))
+      return { center: fromPx({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 }, zoom), zoom };
+  }
 }

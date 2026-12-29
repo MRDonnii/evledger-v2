@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Zap } from "lucide-react";
-import type { MapChargerStation } from "../api/client";
-import { distanceKm, isSupercharger, stationColor, toPx, type LatLon, type Point } from "../lib/mapGeo";
+import type { MapChargerStation, Trip } from "../api/client";
+import { distanceKm, hasRoute, isSupercharger, stationColor, toPx, tripPoints, type LatLon, type Point } from "../lib/mapGeo";
 
 // Lagene ligger fast i forhold til `origin` (pixel-koordinat). Kun det ydre lag flyttes, når kortet panoreres
 // eller følger bilen, så fliser og ladestandere ikke gentegnes for hvert billede.
@@ -155,6 +155,49 @@ export function RouteLayer({ route, head, target, zoom, origin }: RouteLayerProp
     </svg>
   );
 }
+
+interface TripLayerProps {
+  trips: Trip[];
+  selectedId: string | null;
+  zoom: number;
+  originX: number;
+  originY: number;
+  onSelect: (id: string) => void;
+}
+
+/** Kørte ture. Er vejen ikke gemt, vises en stiplet linje fra start til slut. */
+export const TripLayer = memo(function TripLayer({ trips, selectedId, zoom, originX, originY, onSelect }: TripLayerProps) {
+  const drawn = trips
+    .map((trip) => ({ trip, on: selectedId === trip.id, pts: tripPoints(trip).map((ll) => toPx(ll, zoom)) }))
+    .filter((t) => t.pts.length > 1)
+    .sort((a, b) => Number(a.on) - Number(b.on));
+  return (
+    <svg width="1" height="1" className="absolute left-0 top-0 overflow-visible" style={{ zIndex: 8 }}>
+      {drawn.map(({ trip, on, pts }) => {
+        const xy = pts.map((p) => [p.x - originX, p.y - originY]);
+        const points = xy.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+        const known = hasRoute(trip);
+        const faded = selectedId != null && !on;
+        const line = { points, fill: "none", strokeLinecap: "round", strokeLinejoin: "round" } as const;
+        const [sx, sy] = xy[0];
+        const [ex, ey] = xy[xy.length - 1];
+        return (
+          <g key={trip.id} opacity={faded ? 0.35 : 1} onClick={() => onSelect(trip.id)} className="cursor-pointer">
+            <polyline {...line} stroke="transparent" strokeWidth={24} pointerEvents="stroke" />
+            <polyline {...line} stroke="#020617" strokeOpacity={0.6} strokeWidth={on ? 9 : 7} strokeDasharray={known ? undefined : "2 11"} />
+            <polyline {...line} stroke={on ? "#7dd3fc" : "#38bdf8"} strokeWidth={on ? 5 : 3.5} strokeDasharray={known ? undefined : "2 11"} />
+            {!faded && (
+              <>
+                <circle cx={sx} cy={sy} r="6" fill="#fff" stroke="#0369a1" strokeWidth="3" />
+                <circle cx={ex} cy={ey} r="7" fill="#22c55e" stroke="#fff" strokeWidth="3" />
+              </>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+});
 
 interface CarMarkerProps {
   x: number;

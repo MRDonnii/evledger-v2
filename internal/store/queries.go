@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -886,7 +887,36 @@ func (d *DB) SaveTrip(t domain.Trip) error {
 		nullFloat(t.OutsideTempC), boolInt(t.Business), t.Purpose,
 		nullFloat(t.StartLat), nullFloat(t.StartLon), nullFloat(t.EndLat), nullFloat(t.EndLon),
 	)
+	if err != nil || len(t.Route) < 2 {
+		return err
+	}
+	pts, err := json.Marshal(t.Route)
+	if err != nil {
+		return err
+	}
+	_, err = d.sql.Exec(`INSERT INTO trip_routes(trip_id, points_json) VALUES (?,?)
+		ON CONFLICT(trip_id) DO UPDATE SET points_json=excluded.points_json`, t.ID, string(pts))
 	return err
+}
+
+// AttachTripRoutes lægger den kørte vej på de ture, der har en.
+func (d *DB) AttachTripRoutes(trips []domain.Trip) error {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for i := range trips {
+		var raw string
+		err := d.sql.QueryRow(`SELECT points_json FROM trip_routes WHERE trip_id = ?`, trips[i].ID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &trips[i].Route); err != nil {
+			trips[i].Route = nil
+		}
+	}
+	return nil
 }
 
 func (d *DB) HistoryOverview() (*domain.HistoryOverview, error) { return d.HistoryOverviewFor("") }

@@ -337,6 +337,8 @@ type Trip struct {
 	StartLon        *float64 `json:"start_lon,omitempty"`
 	EndLat          *float64 `json:"end_lat,omitempty"`
 	EndLon          *float64 `json:"end_lon,omitempty"`
+	// Route er kørt vej som [lat, lon]. Hentes kun til kortet og findes kun for ture, serveren selv har fulgt.
+	Route [][]float64 `json:"route,omitempty"`
 }
 
 // EventLogEntry er én revisionslinje i hændelsesloggen (kommando, grund, resultat, dry-run).

@@ -412,6 +412,12 @@ export interface Trip {
   outside_temp_c?: number | null;
   business: boolean;
   purpose?: string;
+  start_lat?: number | null;
+  start_lon?: number | null;
+  end_lat?: number | null;
+  end_lon?: number | null;
+  /** Kørt vej som [lat, lon]. Mangler på ture fra før, vejen blev gemt. */
+  route?: [number, number][];
 }
 
 export interface HistoryOverview {
@@ -590,6 +596,7 @@ export const api = {
 
   // Regnskab, log & eksport
   sessions: (limit = 200) => req<ChargeSession[]>(`/api/v2/sessions?limit=${limit}`),
+  mapTrips: (limit = 300) => req<{ trips: Trip[] | null }>(`/api/v2/map/trips?limit=${limit}`),
   trips: (limit = 200) => req<Trip[]>(`/api/v2/trips?limit=${limit}`),
   patchTrip: (id: string, business: boolean, purpose = "") =>
     req<{ ok: boolean }>(`/api/v2/trips/${encodeURIComponent(id)}`, {

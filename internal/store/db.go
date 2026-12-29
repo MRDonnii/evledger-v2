@@ -344,6 +344,16 @@ UPDATE runtime_state SET value=json_set(value,'$.mode','smart') WHERE (key LIKE 
 	AND json_extract(value,'$.mode') NOT IN ('smart','price_cap','now','pause','off','manual','');
 `,
 	},
+	{
+		version: 7,
+		name:    "trip_routes",
+		sql: `
+CREATE TABLE IF NOT EXISTS trip_routes (
+	trip_id     TEXT PRIMARY KEY,
+	points_json TEXT NOT NULL
+);
+`,
+	},
 }
 
 func (d *DB) migrate() error {
