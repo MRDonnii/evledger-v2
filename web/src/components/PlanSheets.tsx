@@ -94,10 +94,8 @@ export function PlanSheet({
       patch.price_cap = price;
     }
     if (form.capOn !== start.capOn) {
-      const mode = form.capOn ? "price_cap" : "smart";
-      patch.default_charge_mode = mode;
-      // Kun når planen gælder – et stop eller Lad nu må ikke ophæves af at gemme.
-      if (v.charge_mode === "smart" || v.charge_mode === "price_cap") patch.charge_mode = mode;
+      // En indstilling, ikke et tryk på en knap: serveren lader et stop, Lad nu og en gæst gælde videre.
+      patch.price_limit = form.capOn;
     }
     // Intet ændret: så sendes der heller ikke noget.
     if (Object.keys(patch).length === 0) return onClose();

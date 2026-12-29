@@ -297,3 +297,63 @@ func TestStatusNightGuestCarFull(t *testing.T) {
 	})
 	n.says("guest_ready", "", "den er nok fyldt op")
 }
+
+// Prisgrænsen er en indstilling. Den må hverken ophæve et stop eller lade gæstens bil på husets plan.
+func TestNightPriceLimitKeepsStopAndGuest(t *testing.T) {
+	t.Parallel()
+	limit := func(n *night, m domain.ChargeMode) {
+		n.edit(func(v *domain.Vehicle) { v.ChargeMode, v.DefaultChargeMode = m, string(m) })
+	}
+	n := newNight(t, at(28, 21, 0), fakeCar{soc: 40}, nightPrices(2), nil)
+	n.box.plugIn()
+	n.untilCharging()
+	n.wait(20 * time.Minute)
+	if _, err := n.eng.SendZaptecCommand(context.Background(), "boks", "stop", nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	n.wait(3 * time.Minute)
+	n.says("stopped", "stop")
+	for _, m := range []domain.ChargeMode{domain.ModePriceCap, domain.ModeSmart, domain.ModePriceCap} {
+		limit(n, m)
+		n.wait(10 * time.Minute)
+		n.says("stopped", "stop")
+	}
+	n.until(at(29, 6, 0))
+	n.want(1, 1, 40)
+	n.press(domain.ModeSmart)
+	n.wait(3 * time.Minute)
+	if got := n.eng.State().Vehicles[0].Status; got.Button != "smart" {
+		t.Fatalf("Smart ophævede ikke stoppet: %+v", got)
+	}
+
+	g := newNight(t, at(28, 20, 0), fakeCar{soc: 40}, nightPrices(2), nil)
+	g.tick()
+	if _, err := g.eng.StartGuestCharge(context.Background(), GuestStartRequest{GuestName: "Per"}, "t"); err != nil {
+		t.Fatal(err)
+	}
+	g.box.plugIn()
+	g.untilCharging()
+	g.wait(10 * time.Minute)
+	if _, err := g.eng.StopGuestCharge(context.Background(), "t", ""); err != nil {
+		t.Fatal(err)
+	}
+	g.wait(3 * time.Minute)
+	limit(g, domain.ModePriceCap)
+	g.until(at(29, 6, 0))
+	g.says("guest_hold", "")
+	g.want(1, 1, 40)
+}
+
+// Et gammelt "off" fra før 2.0.0-beta.24 slutter også, når kablet tages ud, som sætningen lover.
+func TestOldOffEndsWhenUnplugged(t *testing.T) {
+	t.Parallel()
+	n := newNight(t, at(28, 20, 0), fakeCar{soc: 40}, nightPrices(2), func(v *domain.Vehicle) { v.ChargeMode = domain.ModeOff })
+	n.box.plugIn()
+	n.until(at(29, 1, 0))
+	n.want(0, 0, 40)
+	n.box.unplug()
+	n.wait(5 * time.Minute)
+	if m := n.vehicle().ChargeMode; m != domain.ModeSmart {
+		t.Fatalf("tilstand efter frakobling: %s", m)
+	}
+}

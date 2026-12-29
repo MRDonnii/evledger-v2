@@ -338,7 +338,10 @@ CREATE TABLE IF NOT EXISTS runtime_state (
 		name:    "clean_charge_modes",
 		sql: `
 UPDATE vehicles SET charge_mode='smart' WHERE charge_mode NOT IN ('smart','price_cap','now','pause','off','manual');
+UPDATE vehicles SET default_charge_mode='price_cap' WHERE charge_mode='price_cap' AND default_charge_mode='';
 UPDATE vehicles SET default_charge_mode='smart' WHERE default_charge_mode NOT IN ('smart','price_cap','manual');
+UPDATE runtime_state SET value=json_set(value,'$.mode','smart') WHERE (key LIKE 'control:%' OR key LIKE 'plan:%') AND json_valid(value)
+	AND json_extract(value,'$.mode') NOT IN ('smart','price_cap','now','pause','off','manual','');
 `,
 	},
 }

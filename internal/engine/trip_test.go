@@ -36,3 +36,54 @@ func TestTripWaitsForOrdinaryMorning(t *testing.T) {
 		}
 	}
 }
+
+// Ugeplan med forskellige klar-tider: når turen først bestemmer, bliver den ved. Ellers ville bilen starte, stoppe og starte igen.
+func TestTripKeepsTheCarOnceItDecides(t *testing.T) {
+	soc := 100.0
+	v := domain.Vehicle{TargetSoc: 80, ReadyBy: "06:15", OneTimeDeadline: at(29, 22, 0).Format(time.RFC3339), OneTimeTargetSoc: &soc, WeekPlanEnabled: true}
+	for _, plan := range []string{
+		`{"1":{"enabled":true,"ready_by":"06:00","target_soc":80},"2":{"enabled":true,"ready_by":"09:00","target_soc":80}}`,
+		`{"1":{"enabled":true,"ready_by":"09:00","target_soc":80},"2":{"enabled":true,"ready_by":"06:00","target_soc":80}}`,
+		`{"1":{"enabled":false,"ready_by":"06:00","target_soc":80},"2":{"enabled":true,"ready_by":"09:30","target_soc":80}}`,
+		`{"1":{"enabled":true,"ready_by":"00:05","target_soc":80},"2":{"enabled":true,"ready_by":"23:55","target_soc":80}}`,
+		`{"4":{"enabled":true,"ready_by":"","target_soc":80}}`,
+	} {
+		v.WeekPlanJSON = plan
+		began := time.Time{}
+		for now := at(28, 18, 0); now.Before(at(29, 22, 0)); now = now.Add(time.Minute) {
+			g := goalFor(v, now, cph)
+			if g.Trip && began.IsZero() {
+				began = now
+			}
+			if !g.Trip && !began.IsZero() {
+				t.Fatalf("%s: turen tog over %s og slap igen %s", plan, began.Format("02/01 15:04"), now.Format("02/01 15:04"))
+			}
+		}
+		if began.IsZero() {
+			t.Fatalf("%s: turen kom aldrig til at bestemme", plan)
+		}
+	}
+}
+
+func TestNightTripWithWeekPlanStartsOnce(t *testing.T) {
+	t.Parallel()
+	var prices []domain.PriceSlot
+	for s := at(28, 0, 0); s.Before(at(31, 0, 0)); s = s.Add(15 * time.Minute) {
+		p := 1.5
+		if h := s.Hour(); h == 5 || h == 6 {
+			p = 0.5
+		} else if h == 12 || h == 13 {
+			p = 1
+		}
+		prices = append(prices, domain.PriceSlot{Start: s, End: s.Add(15 * time.Minute), Price: p})
+	}
+	full := 100.0
+	n := newNight(t, at(28, 22, 30), fakeCar{soc: 80}, prices, func(v *domain.Vehicle) {
+		v.TargetSoc, v.WeekPlanEnabled = 80, true
+		v.WeekPlanJSON = `{"1":{"enabled":true,"ready_by":"06:00","target_soc":80},"2":{"enabled":true,"ready_by":"09:00","target_soc":80}}`
+		v.OneTimeDeadline, v.OneTimeTargetSoc = at(29, 22, 0).Format(time.RFC3339), &full
+	})
+	n.box.plugIn()
+	n.until(at(29, 22, 0))
+	n.want(1, 0, 99)
+}

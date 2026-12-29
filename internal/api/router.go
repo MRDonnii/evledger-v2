@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -381,6 +382,7 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 		Priority             *int            `json:"priority"`
 		ChargeMode           *string         `json:"charge_mode"`
 		DefaultChargeMode    *string         `json:"default_charge_mode"`
+		PriceLimit           *bool           `json:"price_limit"`
 		PlanStrategy         *string         `json:"plan_strategy"`
 		TargetSoc            *float64        `json:"target_soc"`
 		MinSoc               *float64        `json:"min_soc"`
@@ -469,12 +471,24 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 		}
 		target.ChargeMode = mode
 	}
+	if patch.PriceLimit != nil { // Prisgrænsen er en indstilling i ladeplanen: et stop, Lad nu, Styr selv eller en gæst gælder stadig
+		mode := domain.ModeSmart
+		if *patch.PriceLimit {
+			mode = domain.ModePriceCap
+		}
+		target.DefaultChargeMode = string(mode)
+		if target.ChargeMode == domain.ModeSmart || target.ChargeMode == domain.ModePriceCap {
+			target.ChargeMode = mode
+		}
+	}
 	if patch.PlanStrategy != nil && (*patch.PlanStrategy == "daily" || *patch.PlanStrategy == "week_safe" || *patch.PlanStrategy == "week_cheapest") {
 		target.PlanStrategy = *patch.PlanStrategy
 	}
 	if patch.TargetSoc != nil && *patch.TargetSoc >= 20 && *patch.TargetSoc <= 100 {
+		if math.Round(*patch.TargetSoc) != math.Round(target.TargetSoc) {
+			target.SessionTargetSoc = nil // Et nyt mål afløser målet for denne gang. Telefonen sender også målet med, når det er uændret
+		}
 		target.TargetSoc = *patch.TargetSoc
-		target.SessionTargetSoc = nil // Et nyt mål afløser målet for denne gang
 	}
 	if patch.MinSoc != nil && *patch.MinSoc >= 5 && *patch.MinSoc <= 80 {
 		target.MinSoc = *patch.MinSoc

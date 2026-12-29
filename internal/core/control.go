@@ -376,7 +376,9 @@ func (c *Controller) decide(in ControlInput) ControlOutput {
 	}
 
 	if in.Mode != s.Mode {
-		if s.Mode != "" {
+		// Prisgrænsen til eller fra er en indstilling, ikke et tryk på en knap. Den må ikke ophæve et stop eller en start, brugeren selv har valgt.
+		onlyPriceLimit := followsPlan(in.Mode) && followsPlan(s.Mode) && (s.UserStopped || s.UserStarted)
+		if s.Mode != "" && !onlyPriceLimit {
 			c.endPeriod()
 			s.UserStopped = false
 			s.UserStarted = false
@@ -639,6 +641,8 @@ func (c *Controller) setWant(want bool, now time.Time) {
 }
 
 // endPeriod nulstiller tællerne, så næste periode begynder forfra.
+func followsPlan(m domain.ChargeMode) bool { return m == domain.ModeSmart || m == domain.ModePriceCap }
+
 func (c *Controller) endPeriod() {
 	s := &c.s
 	s.Want = false

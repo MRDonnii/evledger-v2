@@ -231,6 +231,7 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 			"capacity_kwh":         v.CapacityKwh,
 			"chemistry":            v.Chemistry,
 			"charge_mode":          v1Mode(v.ChargeMode),
+			"default_charge_mode":  v.DefaultChargeMode,
 			"charge_status":        deriveV1ChargeStatus(vv),
 			"target_soc":           v.TargetSoc,
 			"effective_target_soc": vv.EffectiveTarget,

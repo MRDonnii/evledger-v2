@@ -115,6 +115,11 @@ func TestPatchCleansChargeMode(t *testing.T) {
 		{true, "price_cap", `{"default_charge_mode":""}`, 200, "smart", "smart"},
 		{true, "smart", `{"default_charge_mode":"off"}`, 400, "smart", "smart"},
 		{true, "smart", `{"default_charge_mode":"now"}`, 400, "smart", "smart"},
+		// Prisgrænsen fra ladeplanen skifter kun planen, aldrig et stop, Lad nu eller Styr selv
+		{true, "smart", `{"price_limit":true}`, 200, "price_cap", "price_cap"},
+		{true, "price_cap", `{"price_limit":false}`, 200, "smart", "smart"},
+		{true, "smart", `{"charge_mode":"off","price_limit":true}`, 200, "pause", "price_cap"},
+		{true, "price_cap", `{"charge_mode":"now","price_limit":false}`, 200, "now", "smart"},
 		// Kablet er ude: der er intet at stoppe, og Lad nu og Styr selv må gerne vælges på forhånd
 		{false, "price_cap", `{"charge_mode":"pause"}`, 200, "price_cap", "price_cap"},
 		{false, "smart", `{"charge_mode":"off"}`, 200, "smart", "smart"},
@@ -161,6 +166,9 @@ func TestPatchStopRightAfterPlugIn(t *testing.T) {
 func TestPatchTargetAndTrip(t *testing.T) {
 	full := 100.0
 	r := newRig(t, func(v *domain.Vehicle) { v.SessionTargetSoc = &full })
+	if r.patch(`{"target_soc":80}`); r.car().SessionTargetSoc == nil {
+		t.Fatal("et uændret mål må ikke slette målet for denne gang")
+	}
 	if r.patch(`{"target_soc":70}`); r.car().SessionTargetSoc != nil || r.car().TargetSoc != 70 {
 		t.Fatalf("%+v", r.car())
 	}
