@@ -385,22 +385,44 @@ func (s *Server) handleV1Prices(w http.ResponseWriter, _ *http.Request, _ *domai
 }
 
 func (s *Server) handleV1HistorySummary(w http.ResponseWriter, _ *http.Request, _ *domain.User) {
-	ov, err := s.db.HistoryOverview()
+	trips, _ := s.db.ListTrips(2000)
+	sessions, _ := s.db.ListSessions(2000)
+	all, err := s.v1History("", trips, sessions)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// Hver bil har sine egne tal, så den ene bil aldrig viser den andens ture og ladninger.
+	vehicles, _ := s.db.ListVehicles()
+	per := make(map[string]any, len(vehicles))
+	for _, v := range vehicles {
+		if h, err := s.v1History(v.ID, trips, sessions); err == nil {
+			per[v.ID] = h
+		}
+	}
+	all["vehicles"] = per
+	writeJSON(w, http.StatusOK, all)
+}
+
+// v1History samler historikken for én bil. Tomt id = alle biler.
+func (s *Server) v1History(vehicleID string, trips []domain.Trip, sessions []domain.ChargeSession) (map[string]any, error) {
+	ov, err := s.db.HistoryOverviewFor(vehicleID)
+	if err != nil {
+		return nil, err
 	}
 	nowLocal := copenhagenNow()
 	todayPrefix := nowLocal.Format("2006-01-02")
 	curYear := nowLocal.Format("2006")
 	prevYear := strconv.Itoa(nowLocal.Year() - 1)
 
-	trips, _ := s.db.ListTrips(50)
 	todayKm := 0.0
 	var lastTrip any
 	var odoKm any
-	for i, t := range trips {
-		if i == 0 {
+	for _, t := range trips {
+		if vehicleID != "" && t.VehicleID != vehicleID {
+			continue
+		}
+		if lastTrip == nil {
 			lastTrip = map[string]any{
 				"distance_km":    t.DistanceKm,
 				"started_at":     t.StartedAt,
@@ -418,13 +440,15 @@ func (s *Server) handleV1HistorySummary(w http.ResponseWriter, _ *http.Request, 
 		}
 	}
 
-	sessions, _ := s.db.ListSessions(500)
 	var lastCharge any
 	unpriced := 0
 	var yearKwh, prevYearKwh, prevYearCost float64
 	yearMonths := make([]map[string]any, 0, 12)
-	for i, ss := range sessions {
-		if i == 0 {
+	for _, ss := range sessions {
+		if vehicleID != "" && ss.VehicleID != vehicleID {
+			continue
+		}
+		if lastCharge == nil {
 			lastCharge = map[string]any{
 				"kwh":               math.Round(ss.Kwh*100) / 100,
 				"price":             math.Round(ss.Cost*100) / 100,
@@ -458,7 +482,7 @@ func (s *Server) handleV1HistorySummary(w http.ResponseWriter, _ *http.Request, 
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"sessions_count":        ov.SessionsCount,
 		"total_kwh":             math.Round(ov.TotalKwh*100) / 100,
 		"total_cost":            math.Round(ov.TotalCost*100) / 100,
@@ -478,7 +502,7 @@ func (s *Server) handleV1HistorySummary(w http.ResponseWriter, _ *http.Request, 
 			"unpriced":          unpriced,
 			"months":            yearMonths,
 		},
-	})
+	}, nil
 }
 
 func (s *Server) handleV1Checks(w http.ResponseWriter, _ *http.Request, _ *domain.User) {
