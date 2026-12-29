@@ -43,7 +43,7 @@ export function GuestChargeModal({
   const [amps, setAmps] = useState<number>(Math.round(defaultCharger?.charger.max_current ?? 16));
   const [maxKwh, setMaxKwh] = useState<number | null>(null);
   const [useFixedPrice, setUseFixedPrice] = useState<boolean>(false);
-  const [fixedPrice, setFixedPrice] = useState<string>("2.50");
+  const [fixedPrice, setFixedPrice] = useState<string>("2,50");
   const [autoStop, setAutoStop] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -67,16 +67,17 @@ export function GuestChargeModal({
   const maxA = Math.max(minA, Math.round(selectedCh?.charger.max_current ?? 16));
 
   const submit = async () => {
+    const parsedPrice = useFixedPrice ? Number(fixedPrice.trim().replace(",", ".")) : null;
+    if (parsedPrice != null && !(parsedPrice > 0)) return setError("Skriv en pris i kr pr. kWh, fx 2,50");
     setBusy(true);
     setError("");
     try {
-      const parsedPrice = useFixedPrice ? Number(fixedPrice.replace(",", ".")) : null;
       await api.startGuestCharge({
         charger_id: chargerId || undefined,
         guest_name: guestName.trim() || "Gæst",
         amps,
         max_kwh: maxKwh,
-        price_override: parsedPrice != null && !Number.isNaN(parsedPrice) ? parsedPrice : null,
+        price_override: parsedPrice,
         auto_stop_on_unplug: autoStop,
       });
       onStarted("Gæst er slået til. Ladningen begynder, når kablet sidder i");
@@ -102,6 +103,7 @@ export function GuestChargeModal({
           <label className="text-xs font-semibold text-[var(--ink-muted)]">Hvem lader? (vises på kvittering)</label>
           <input
             type="text"
+            aria-label="Hvem lader?"
             value={guestName}
             onChange={(e) => setGuestName(e.target.value)}
             placeholder="Fx Søren, Familie eller Gæst"
@@ -130,6 +132,7 @@ export function GuestChargeModal({
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-[var(--ink-muted)]">Ladeboks</label>
             <select
+              aria-label="Ladeboks"
               value={chargerId}
               onChange={(e) => setChargerId(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)] text-sm min-h-[44px]"
@@ -152,7 +155,7 @@ export function GuestChargeModal({
             </span>
           </div>
           <input
-            type="range"
+            type="range" aria-label="Ladestrøm i ampere"
             min={minA}
             max={maxA}
             step={1}
@@ -239,6 +242,7 @@ export function GuestChargeModal({
               <input
                 type="text"
                 inputMode="decimal"
+                aria-label="Fast pris i kr pr. kWh"
                 value={fixedPrice}
                 onChange={(e) => setFixedPrice(e.target.value)}
                 className="w-28 px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-sm font-bold tabular"

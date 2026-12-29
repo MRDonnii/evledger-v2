@@ -63,6 +63,7 @@ func (e *Engine) GuestState() *domain.GuestChargeState {
 
 // StartGuestCharge aktiverer Gæstemode på den valgte ladeboks og starter ladning med det samme (uden at røre ejerens biler).
 func (e *Engine) StartGuestCharge(ctx context.Context, req GuestStartRequest, actor string) (*domain.GuestChargeState, error) {
+	defer e.BeginChoice()()
 	chargers, err := e.db.ListChargers()
 	if err != nil {
 		return nil, err
@@ -158,9 +159,9 @@ func (e *Engine) StartGuestCharge(ctx context.Context, req GuestStartRequest, ac
 
 	// Kun strømstyrken sendes herfra, og kun når gæsten skal have mindre end fuld strøm.
 	// Selve starten sender styringen én gang, når kablet sidder i.
-	e.controllerFor(target.ID).UserChoseMode()
+	e.controllerFor(target.ID).UserChoseMode(e.clock().UTC())
 	if amps != maxA {
-		_ = e.executeChargerCommand(ctx, *target, domain.ActionSetCurrent, amps)
+		e.sendGuarded(ctx, *target, domain.ActionSetCurrent, amps, fmt.Sprintf("%s → største strøm %d A", target.Name, amps), "gæsteladning")
 	}
 
 	e.db.AppendEvent("charge", "info", target.ID,
@@ -172,6 +173,7 @@ func (e *Engine) StartGuestCharge(ctx context.Context, req GuestStartRequest, ac
 
 // StopGuestCharge stopper aktiv gæsteladning, gemmer kvitteringen under kind="guest" i regnskabet og giver ladeboksen tilbage.
 func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*domain.ChargeSession, error) {
+	defer e.BeginChoice()()
 	e.mu.Lock()
 	gs := e.guest
 	if gs == nil || !gs.Active {
@@ -190,11 +192,9 @@ func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*do
 			for i := range chargers {
 				if chargers[i].ID == cp.ChargerID {
 					ch := chargers[i]
-					if ctrl.Plugged() { // Er kablet ude, er der intet at stoppe
-						err := e.executeChargerCommand(ctx, ch, domain.ActionStop, 0)
-						ctrl.NoteCommand(domain.ActionStop, e.clock())
-						if err != nil {
-							e.db.AppendEvent("charge", "error", ch.ID, ch.Name+" → stop", "gæsteladning slut", err.Error())
+					if ctrl.Plugged() && e.guestMayDraw(ch.ID, ctrl) { // Lader gæsten ikke, er der intet at stoppe
+						if e.sendGuarded(ctx, ch, domain.ActionStop, 0, ch.Name+" → stop", "gæsteladning slut") {
+							ctrl.NoteCommand(domain.ActionStop, e.clock())
 						}
 					}
 					if max := int(math.Round(ch.MaxCurrentA)); cp.Amps > 0 && cp.Amps != max {
@@ -206,12 +206,11 @@ func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*do
 		}
 	}
 
-	if !dryRun {
-		// Sidder gæstens bil stadig i, må husets egen plan ikke begynde at lade den.
-		for _, ch := range e.linkedChargers() {
-			if ch.ID == cp.ChargerID && !e.ownCarPlugged(ch.ActiveVehicleID) {
-				e.controllerFor(ch.ID).HoldForGuest()
-			}
+	// Sidder gæstens bil stadig i, må husets egen plan ikke begynde at lade den.
+	for _, ch := range e.linkedChargers() {
+		if ch.ID == cp.ChargerID && !e.ownCarPlugged(ch.ActiveVehicleID, ch.ID) {
+			e.controllerFor(ch.ID).HoldForGuest()
+			e.saveMemory(ch.ID, e.clock().UTC())
 		}
 	}
 
@@ -221,7 +220,7 @@ func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*do
 	}
 	msg := fmt.Sprintf("Gæsteladning afsluttet (%s)", cp.GuestName)
 	if finished != nil {
-		msg = fmt.Sprintf("Gæsteladning afsluttet (%s): %.2f kWh · %.2f %s", cp.GuestName, finished.Kwh, finished.Cost, finished.Currency)
+		msg = fmt.Sprintf("Gæsteladning afsluttet (%s): %s kWh · %s %s", cp.GuestName, dk(finished.Kwh, 2), dk(finished.Cost, 2), currencyWord(finished.Currency))
 	}
 	e.db.AppendEvent("charge", "info", cp.ChargerID, msg, reason, "ok")
 
@@ -229,12 +228,26 @@ func (e *Engine) StopGuestCharge(ctx context.Context, actor, reason string) (*do
 		settings, _ := e.db.GetSettings()
 		if targets := settings["notify_targets"]; targets != "" {
 			go e.ha.Load().Notify(context.Background(), targets, "Gæsteladning afsluttet",
-				fmt.Sprintf("%s · %.1f kWh · %.2f %s", cp.GuestName, finished.Kwh, finished.Cost, finished.Currency))
+				fmt.Sprintf("%s · %s kWh · %s %s", cp.GuestName, dk(finished.Kwh, 1), dk(finished.Cost, 2), currencyWord(finished.Currency)))
 		}
 	}
 
 	e.TriggerTick()
 	return finished, nil
+}
+
+// guestMayDraw: gæstens bil lader nu, eller en start er lige sendt. Ellers sendes der ikke noget stop.
+// Begynder bilen alligevel senere, stopper styringen den, så længe den venter på, at gæstens kabel tages ud.
+func (e *Engine) guestMayDraw(chargerID string, ctrl *core.Controller) bool {
+	if s := ctrl.Snapshot(); s.LastCommand == domain.ActionStart && e.clock().Sub(s.LastCommandAt) < core.SettleWindow {
+		return true
+	}
+	for _, cv := range e.State().Chargers {
+		if cv.Charger.ID == chargerID {
+			return cv.Telemetry.State == domain.ChargerCharging || !cv.Telemetry.Online
+		}
+	}
+	return true
 }
 
 // evaluateGuestCharger styrer en ladeboks der er i Gæstemode (uafhængigt af brugerens biler og smart-planer).
@@ -303,11 +316,11 @@ func (e *Engine) evaluateGuestCharger(
 	// 1. Automatisk kWh-loft nået?
 	if maxKwh != nil && *maxKwh > 0 && kwh >= *maxKwh {
 		go func() {
-			_, _ = e.StopGuestCharge(context.Background(), "system", fmt.Sprintf("kWh-loft nået (%.1f kWh)", *maxKwh))
+			_, _ = e.StopGuestCharge(context.Background(), "system", fmt.Sprintf("gæsten har fået %s kWh", dk(*maxKwh, 1)))
 		}()
 		return core.ControlOutput{
 			Action:      domain.ActionNone, // StopGuestCharge sender selv stoppet
-			Explanation: fmt.Sprintf("Gæst (%s): Loft på %.1f kWh nået – stopper ladning.", guestName, *maxKwh),
+			Explanation: fmt.Sprintf("%s har fået de %s kWh. Ladningen stopper.", guestName, dk(*maxKwh, 1)),
 		}, "Gæst · " + guestName
 	}
 
@@ -328,7 +341,7 @@ func (e *Engine) evaluateGuestCharger(
 		if tel.State == domain.ChargerDisconnected {
 			out.Explanation = fmt.Sprintf("Gæstemode klar til %s (%d A) – tilslut ladekabel.", guestName, amps)
 		} else {
-			out.Explanation = fmt.Sprintf("Gæsteladning aktiv for %s (%d A · %.1f kWh).", guestName, amps, kwh)
+			out.Explanation = fmt.Sprintf("%s lader (%d A · %s kWh).", guestName, amps, dk(kwh, 1))
 		}
 	}
 	return out, "Gæst · " + guestName

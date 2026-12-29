@@ -9,11 +9,13 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MRDonnii/evledger-v2/internal/auth"
@@ -30,6 +32,7 @@ type Server struct {
 	uploadsDir string
 	backupsDir string
 	webFS      fs.FS
+	saving     sync.Mutex // Holdes, mens et valg læses, ændres og gemmes
 }
 
 func New(db *store.DB, authMgr *auth.Manager, eng *engine.Engine, dataDir string, webFS fs.FS) *Server {
@@ -189,7 +192,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"ocpp_port":      st.OCPPPort,
 		"ocpp_connected": len(st.OCPPConnected),
 		"ha_connected":   st.HAConnected,
-		"price_source":   st.PriceSource,
+		"price_source":   strings.TrimSpace(strings.SplitN(st.PriceSource, "(", 2)[0]), // Uden login vises netselskabet ikke
 	})
 }
 
@@ -230,7 +233,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Ugyldig JSON")
 		return
 	}
-	u, tok, err := s.auth.Login(body.Username, body.Password, r.RemoteAddr)
+	u, tok, err := s.auth.Login(body.Username, body.Password, clientIP(r))
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
@@ -352,25 +355,70 @@ func cleanDeparture(raw, saved string) (deadline, problem string) {
 	return raw, ""
 }
 
-func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *domain.User) {
-	id := r.PathValue("id")
-	vehicles, err := s.db.ListVehicles()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	var target *domain.Vehicle
-	for i := range vehicles {
-		if vehicles[i].ID == id {
-			target = &vehicles[i]
-			break
+// patchProblem finder tal og tider, der ikke giver mening. De må ikke gemmes, for så lader bilen forkert eller slet ikke.
+func patchProblem(target, session, trip *float64, readyBy *string, week json.RawMessage) string {
+	for _, t := range []*float64{target, session, trip} {
+		if t != nil && !validTarget(*t) {
+			return "Målet skal være mellem 20 og 100 %"
 		}
 	}
-	if target == nil {
-		writeError(w, http.StatusNotFound, "Bil ikke fundet")
-		return
+	if readyBy != nil && strings.TrimSpace(*readyBy) != "" && !validClock(*readyBy) {
+		return "Klar senest skal være et klokkeslæt, fx 07:00"
 	}
+	if len(week) > 0 && string(week) != "null" {
+		var days map[string]struct {
+			ReadyBy   string  `json:"ready_by"`
+			TargetSoc float64 `json:"target_soc"`
+		}
+		if json.Unmarshal(week, &days) != nil {
+			return "Ugeplanen kunne ikke læses"
+		}
+		for _, d := range days {
+			if d.TargetSoc != 0 && !validTarget(d.TargetSoc) {
+				return "Målet i ugeplanen skal være mellem 20 og 100 %"
+			}
+			if d.ReadyBy != "" && !validClock(d.ReadyBy) {
+				return "Klar senest i ugeplanen skal være et klokkeslæt, fx 07:00"
+			}
+		}
+	}
+	return ""
+}
 
+func validTarget(t float64) bool { return t >= 20 && t <= 100 }
+
+func validClock(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	for _, layout := range []string{"15:04", "15:04:05"} {
+		if _, err := time.Parse(layout, raw); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP er adressen på den, der spørger. Kommer det gennem husets egen tunnel eller proxy, står den i en header.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !(ip.IsPrivate() || ip.IsLoopback()) {
+		return host
+	}
+	if cf := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); cf != nil {
+		return cf.String()
+	}
+	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",") // Den sidste er sat af vores egen proxy
+	if fwd := net.ParseIP(strings.TrimSpace(hops[len(hops)-1])); fwd != nil {
+		return fwd.String()
+	}
+	return host
+}
+
+func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	id := r.PathValue("id")
 	var patch struct {
 		Name                 *string         `json:"name"`
 		ModelKey             *string         `json:"model_key"`
@@ -397,7 +445,7 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 		WeekPlanEnabled      *bool           `json:"week_plan_enabled"`
 		WeekPlan             json.RawMessage `json:"week_plan"`
 		SmartDays            json.RawMessage `json:"smart_days"`
-		OneTimeDeadline      *string         `json:"one_time_deadline"`
+		OneTimeDeadline      json.RawMessage `json:"one_time_deadline"` // null rydder turen. Sådan annullerer telefonen den
 		OneTimeTargetSoc     *float64        `json:"one_time_target_soc"`
 		ClearOneTime         bool            `json:"clear_one_time"`
 		APIDriver            *string         `json:"api_driver"`
@@ -413,6 +461,39 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 		writeError(w, http.StatusBadRequest, "Ugyldig JSON")
 		return
 	}
+	stop := false
+	if patch.ChargeMode != nil {
+		mode, _ := cleanMode(*patch.ChargeMode)
+		stop = mode == domain.ModePause
+	}
+	if msg := patchProblem(patch.TargetSoc, patch.SessionTargetSoc, patch.OneTimeTargetSoc, patch.ReadyBy, patch.WeekPlan); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
+	// Ét valg ad gangen, i den rækkefølge de kommer. Ellers kan et gammelt valg blive skrevet oven i et nyere.
+	defer s.eng.BeginChoice()()
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	cableOut := stop && s.eng.CableOut(r.Context(), id) // Kan vente på ladeboksen, så bilen læses først bagefter
+
+	vehicles, err := s.db.ListVehicles()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var target *domain.Vehicle
+	for i := range vehicles {
+		if vehicles[i].ID == id {
+			target = &vehicles[i]
+			break
+		}
+	}
+	if target == nil {
+		writeError(w, http.StatusNotFound, "Bil ikke fundet")
+		return
+	}
+
 	if patch.Name != nil && strings.TrimSpace(*patch.Name) != "" {
 		target.Name = strings.TrimSpace(*patch.Name)
 	}
@@ -463,7 +544,7 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 				target.DefaultChargeMode = string(mode)
 			}
 		case domain.ModePause:
-			if s.eng.CableOut(r.Context(), target.ID) { // Der er intet at stoppe, og et gammelt stop må ikke koste næste nat
+			if cableOut { // Der er intet at stoppe, og et gammelt stop må ikke koste næste nat
 				if mode, ok = cleanMode(target.DefaultChargeMode); !ok || mode == domain.ModePause || mode == domain.ModeNow {
 					mode = domain.ModeSmart
 				}
@@ -524,12 +605,17 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 	if len(patch.SmartDays) > 0 && string(patch.SmartDays) != "null" {
 		target.SmartDaysJSON = string(patch.SmartDays)
 	}
-	if patch.ClearOneTime {
+	if patch.ClearOneTime || string(patch.OneTimeDeadline) == "null" {
 		target.OneTimeDeadline = ""
 		target.OneTimeTargetSoc = nil
 	} else {
-		if patch.OneTimeDeadline != nil {
-			deadline, msg := cleanDeparture(*patch.OneTimeDeadline, target.OneTimeDeadline)
+		if len(patch.OneTimeDeadline) > 0 {
+			var raw string
+			if json.Unmarshal(patch.OneTimeDeadline, &raw) != nil {
+				writeError(w, http.StatusBadRequest, "Tidspunktet kunne ikke læses")
+				return
+			}
+			deadline, msg := cleanDeparture(raw, target.OneTimeDeadline)
 			if msg != "" {
 				writeError(w, http.StatusBadRequest, msg)
 				return
@@ -573,7 +659,7 @@ func (s *Server) handlePatchVehicle(w http.ResponseWriter, r *http.Request, u *d
 		s.eng.UserChoseMode(target.ID)
 	}
 	s.db.AppendEvent("vehicle", "info", target.ID,
-		fmt.Sprintf("%s opdateret af %s (tilstand=%s, mål=%.0f%%, klar=%s)", target.Name, u.Username, target.ChargeMode, target.TargetSoc, target.ReadyBy),
+		fmt.Sprintf("%s opdateret af %s: %s, mål %.0f %%, klar kl. %s", target.Name, u.Username, engine.Word(string(target.ChargeMode)), target.TargetSoc, target.ReadyBy),
 		"bruger", "gemt")
 	s.eng.TriggerTick()
 	writeJSON(w, http.StatusOK, target)
@@ -669,6 +755,15 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, _ *domain.Us
 	writeJSON(w, http.StatusOK, list)
 }
 
+// csvTime er dansk tid i en form, regneark forstår.
+func csvTime(raw string) string {
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return raw
+	}
+	return t.In(copenhagenNow().Location()).Format("2006-01-02 15:04")
+}
+
 func (s *Server) handleExportSessionsCSV(w http.ResponseWriter, _ *http.Request, _ *domain.User) {
 	list, err := s.db.ListSessions(2000)
 	if err != nil {
@@ -698,7 +793,7 @@ func (s *Server) handleExportSessionsCSV(w http.ResponseWriter, _ *http.Request,
 			}
 		}
 		fmt.Fprintf(w, "%s;%s;%s;%s;%s;%.2f;%.2f;%s\n",
-			item.StartedAt, item.VehicleName, loc, s0, s1, item.Kwh, item.Cost, item.Currency)
+			csvTime(item.StartedAt), item.VehicleName, loc, s0, s1, item.Kwh, item.Cost, item.Currency)
 	}
 }
 
@@ -737,7 +832,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request, u *
 		if !allowed[k] {
 			continue
 		}
-		val := fmt.Sprint(v)
+		val := dotNumber(strings.TrimSpace(fmt.Sprint(v)))
 		if b, ok := v.(bool); ok {
 			if b {
 				val = "1"
@@ -807,7 +902,7 @@ func (s *Server) handleBackupNow(w http.ResponseWriter, r *http.Request, u *doma
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.db.AppendEvent("system", "info", "", "Backup oprettet af "+u.Username, "manual_backup", name)
+	s.db.AppendEvent("system", "info", "", "Backup oprettet af "+u.Username, "bruger", name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "file": name})
 }
 

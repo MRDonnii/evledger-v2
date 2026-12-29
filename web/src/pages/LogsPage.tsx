@@ -3,6 +3,29 @@ import { RefreshCw } from "lucide-react";
 import { api, type EventLogEntry } from "../api/client";
 import { fmtShortDateTime } from "../lib/format";
 
+const CATEGORIES: Record<string, string> = {
+  dry_run: "Prøvekørsel",
+  charge: "Ladning",
+  plan: "Plan",
+  status: "Status",
+  governor: "Venter",
+  vehicle: "Bil",
+  ocpp: "Ladeboks",
+  alert: "Besked",
+  climate_plan: "Klima",
+  system: "System",
+};
+
+// Ældre linjer i loggen har stadig koder som grund
+const REASONS: Record<string, string> = {
+  session_complete: "",
+  startup: "",
+  bruger: "",
+  dry_run: "prøvekørsel",
+  import_v1: "hentet fra den gamle udgave",
+  manual_backup: "",
+};
+
 export function LogsPage() {
   const [logs, setLogs] = useState<EventLogEntry[]>([]);
   const [filter, setFilter] = useState<string>("all");
@@ -28,7 +51,7 @@ export function LogsPage() {
       <div className="flex items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Hændelseslog</h1>
-          <p className="text-sm text-[var(--ink-muted)]">Alle lade-, governor-, OCPP- og prøvekørsels-beslutninger</p>
+          <p className="text-sm text-[var(--ink-muted)]">Det, EV Ledger har gjort, og hvorfor</p>
         </div>
         <button
           type="button"
@@ -40,20 +63,12 @@ export function LogsPage() {
       </div>
 
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {[
-          ["all", "Alle"],
-          ["dry_run", "Prøvekørsel"],
-          ["charge", "Ladning"],
-          ["governor", "Governor"],
-          ["vehicle", "Bil"],
-          ["ocpp", "OCPP"],
-          ["system", "System"],
-        ].map(([k, lbl]) => (
+        {[["all", "Alle"], ...Object.entries(CATEGORIES)].map(([k, lbl]) => (
           <button
             key={k}
             type="button"
             onClick={() => setFilter(k)}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold border min-h-[36px] whitespace-nowrap ${
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold border min-h-[44px] whitespace-nowrap ${
               filter === k
                 ? "bg-[var(--drive)] text-white border-transparent"
                 : "bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--line)]"
@@ -79,9 +94,9 @@ export function LogsPage() {
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
-                <span className="px-2 py-0.5 rounded bg-[var(--surface-2)] font-mono text-[11px]">{e.category}</span>
-                {e.reason && <span>Grund: {e.reason}</span>}
-                {e.result && <span>· Resultat: {e.result}</span>}
+                <span className="px-2 py-0.5 rounded bg-[var(--surface-2)] text-[11px]">{CATEGORIES[e.category] ?? e.category}</span>
+                {(REASONS[e.reason ?? ""] ?? e.reason) && <span>{REASONS[e.reason ?? ""] ?? e.reason}</span>}
+                {e.result && e.result !== "ok" && e.result !== "gemt" && <span>{e.result}</span>}
               </div>
             </div>
           ))}

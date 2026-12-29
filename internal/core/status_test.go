@@ -115,6 +115,12 @@ func TestStatusSentences(t *testing.T) {
 			}}},
 		{"prisgrænsen giver kun lidt", "waiting_cheap", "smart", "Venter på billig strøm. Lader kl. 01:00–03:15 og er på ca. 46 % kl. 07:00. Ca. 7 kr.",
 			[]func(*StatusInput){mode(domain.ModePriceCap), func(in *StatusInput) { in.PlannedKwh, in.PlannedCost = 10, 7 }}},
+		{"når det ikke", "waiting_cheap", "smart", "Venter på billig strøm. Lader kl. 01:00–03:15, men når ikke 80 % til kl. 02:30. Ca. 18 kr.",
+			[]func(*StatusInput){func(in *StatusInput) { in.Deadline = day(29, 2, 30) }}},
+		{"ikke sat til og når det ikke", "not_plugged", "smart", "Ikke sat til. Sæt kablet i, så lader bilen med det samme, men når ikke 80 % til kl. 02:30.",
+			[]func(*StatusInput){out, func(in *StatusInput) { in.ChargeNow, in.Deadline = true, day(29, 2, 30) }}},
+		{"lader for afgangen, men når det ikke", "deadline_guard", "smart", "Lader nu, men når ikke 80 % til kl. 02:30. Færdig ca. kl. 03:15 på 80 %.",
+			[]func(*StatusInput){charging, func(in *StatusInput) { in.Deadline, in.Snap.GuardUntil = day(29, 2, 30), day(29, 2, 30) }}},
 		{"venter på en tur", "waiting_trip", "smart", "Venter på billig strøm til din tur. Lader kl. 01:00–03:15 og er på 100 % tirsdag kl. 09:00. Ca. 31 kr.",
 			[]func(*StatusInput){func(in *StatusInput) {
 				in.Trip, in.Target, in.Deadline, in.PlannedKwh, in.PlannedCost = true, 100, day(29, 9, 0), 45, 31

@@ -55,7 +55,16 @@ func main() {
 	defer stop()
 
 	ocppAddr := ":" + strconv.Itoa(*ocppPort)
-	ocppSrv := drivers.NewOCPPServer(ocppAddr, nil, func(cat, sev, cpID, msg string) {
+	ocppKnown := func(cpID string) bool {
+		chargers, _ := db.ListChargers()
+		for _, ch := range chargers {
+			if ch.Driver == "ocpp" && ch.ID == cpID {
+				return true
+			}
+		}
+		return false
+	}
+	ocppSrv := drivers.NewOCPPServer(ocppAddr, ocppKnown, func(cat, sev, cpID, msg string) {
 		db.AppendEvent(cat, sev, cpID, msg, "ocpp", "ok")
 	})
 	if err := ocppSrv.Start(ctx); err != nil {

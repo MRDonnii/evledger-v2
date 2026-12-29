@@ -218,10 +218,10 @@ export function LedgerPage({ currency, onToast }: Props) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
+          <select aria-label="Måned"
             value={monthFilter}
             onChange={(e) => setMonthFilter(e.target.value)}
-            className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs font-semibold min-h-[40px]"
+            className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs font-semibold min-h-[44px]"
           >
             <option value="all">Alle måneder</option>
             {months.map((m) => (
@@ -231,10 +231,10 @@ export function LedgerPage({ currency, onToast }: Props) {
             ))}
           </select>
           {(vehicleNames.length > 1 || hasGuestSessions) && (
-            <select
+            <select aria-label="Bil"
               value={vehicleFilter}
               onChange={(e) => setVehicleFilter(e.target.value)}
-              className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs font-semibold min-h-[40px]"
+              className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs font-semibold min-h-[44px]"
             >
               <option value="all">Alle biler & gæster</option>
               {hasGuestSessions && <option value="__guest__">Kun gæsteladninger</option>}
@@ -249,10 +249,11 @@ export function LedgerPage({ currency, onToast }: Props) {
             <Search className="w-3.5 h-3.5 text-[var(--ink-faint)] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              aria-label="Søg"
               placeholder="Søg..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="pl-8 pr-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs min-h-[40px] w-36"
+              className="pl-8 pr-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line)] text-xs min-h-[44px] w-36"
             />
           </div>
         </div>

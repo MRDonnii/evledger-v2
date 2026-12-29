@@ -92,6 +92,8 @@ func (in StatusInput) describe() (code, text string) {
 		return "idle", "Bilen er ikke valgt på nogen ladeboks. Vælg den under Ladere, hvis den skal lade hjemme."
 	case in.Guest && !unclear:
 		return in.guest(charging, unplugged, justSent(domain.ActionStart))
+	case s.GuestHold && charging && s.StopErrors >= 2:
+		return "stop_failed", "Gæstens bil lader stadig, selv om den er bedt om at stoppe. Tag kablet ud."
 	case s.GuestHold:
 		return "guest_hold", "Venter på, at gæstens kabel tages ud. Er det din egen bil, så tryk Smart."
 	case !in.Enabled:
@@ -142,6 +144,9 @@ func (in StatusInput) describe() (code, text string) {
 		case s.Want:
 			return "scheduled_charging", "Lader nu, fordi strømmen er billig." + in.finish()
 		case in.Now.Before(s.GuardUntil):
+			if in.tooLate() {
+				return "deadline_guard", "Lader nu" + in.goal() + "." + in.finish()
+			}
 			return "deadline_guard", "Lader nu for at være klar " + in.ready() + "."
 		case len(in.Blocks) > 0:
 			return "outside_plan", "Bilen er begyndt for tidligt. Jeg stopper den om lidt og lader kl. " + in.periods() + "."
@@ -152,6 +157,8 @@ func (in StatusInput) describe() (code, text string) {
 	switch {
 	case in.DryRun && s.Want: // Der er ikke sendt noget, så bilen kan ikke have svigtet
 		return "starting", "Nu skulle bilen begynde at lade."
+	case s.Want && s.ChargedInPeriod && !justSent(domain.ActionStart) && in.Now.Sub(s.LastChargingAt) < 3*time.Minute:
+		return "starting", "Ladningen er lige holdt op. Jeg ser, om bilen er færdig."
 	case in.Code == "start_failed":
 		return "start_failed", "Bilen vil ikke lade, selv om den er bedt om det. Tjek kablet, og tryk Lad nu."
 	case s.Want && s.StartErrors > 0:
@@ -161,7 +168,7 @@ func (in StatusInput) describe() (code, text string) {
 	case s.Want, justSent(domain.ActionStart):
 		return "starting", "Starter – venter på bilen."
 	case len(in.Blocks) > 0:
-		text := fmt.Sprintf("Lader kl. %s og er på %s %s.", in.periods(), in.reach(), in.ready())
+		text := fmt.Sprintf("Lader kl. %s%s.", in.periods(), in.goal())
 		if in.PlannedCost >= 0.5 {
 			text += fmt.Sprintf(" Ca. %.0f kr.", in.PlannedCost)
 		}
@@ -209,9 +216,9 @@ func (in StatusInput) unplugged() string {
 	case picked != "":
 		return "Ikke sat til. Du har valgt " + picked + " til næste gang. Tryk Smart for at følge planen."
 	case in.ChargeNow:
-		return fmt.Sprintf(plugIn+"lader bilen med det samme og er på %s %s.", in.reach(), in.ready())
+		return plugIn + "lader bilen med det samme" + in.goal() + "."
 	case len(in.Blocks) > 0:
-		return fmt.Sprintf(plugIn+"lader bilen kl. %s og er på %s %s.", in.periods(), in.reach(), in.ready())
+		return fmt.Sprintf(plugIn+"lader bilen kl. %s%s.", in.periods(), in.goal())
 	case in.tooDear():
 		return fmt.Sprintf("Ikke sat til. Strømmen er over %s kr helt frem til %s, så bilen lader ikke før da.", kr(in.PriceCap), in.ready())
 	}
@@ -231,6 +238,20 @@ func (in StatusInput) finish() string {
 		return fmt.Sprintf(" Det varer til kl. %s, hvor prisen går over %s kr.", in.clock(in.CapEnd), kr(in.PriceCap))
 	}
 	return fmt.Sprintf(" Færdig ca. kl. %s på %s.", in.clock(in.Blocks[len(in.Blocks)-1].End), in.reach())
+}
+
+// tooLate: planen slutter først efter klar-tiden, så bilen når det ikke, selv om den lader med det samme.
+func (in StatusInput) tooLate() bool {
+	n := len(in.Blocks)
+	return n > 0 && !in.Deadline.IsZero() && in.Blocks[n-1].End.After(in.Deadline.Add(5*time.Minute))
+}
+
+// goal er slutningen på sætningen om planen: hvad bilen når, og hvornår.
+func (in StatusInput) goal() string {
+	if in.tooLate() {
+		return fmt.Sprintf(", men når ikke %.0f %% til %s", in.Target, in.ready())
+	}
+	return " og er på " + in.reach() + " " + in.ready()
 }
 
 // periods er de planlagte tidsrum, fx "01:00–02:15 og 04:00–05:00".

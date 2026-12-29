@@ -131,6 +131,39 @@ func v1Mode(m domain.ChargeMode) string {
 	return string(m)
 }
 
+// chargeNeed: rækker batteriet til den kørsel, bilen plejer at have, ned til den reserve, der er valgt?
+// charge_now er under reserven, charge_tonight rækker ikke til i morgen, og wait kan vente days dage.
+func (s *Server) chargeNeed(v domain.Vehicle, now time.Time) (enabled bool, action string, days int) {
+	var cfg struct {
+		Enabled     bool    `json:"enabled"`
+		ComfortSoc  float64 `json:"comfort_soc"`
+		RoundTripKm float64 `json:"round_trip_km"`
+		WhPerKm     float64 `json:"wh_per_km"`
+	}
+	_ = json.Unmarshal([]byte(v.CommuteConfigJSON), &cfg)
+	if !cfg.Enabled || v.Soc == nil {
+		return false, "wait", 0
+	}
+	perDay := s.db.DailySocUse(v.ID, now)
+	if perDay == 0 && cfg.RoundTripKm > 0 && v.CapacityKwh > 0 {
+		if cfg.WhPerKm <= 0 {
+			cfg.WhPerKm = 180
+		}
+		perDay = cfg.RoundTripKm * cfg.WhPerKm / 1000 / v.CapacityKwh * 100
+	}
+	if perDay <= 0 {
+		return false, "wait", 0
+	}
+	spare := *v.Soc - cfg.ComfortSoc
+	if spare < 0 {
+		return true, "charge_now", 0
+	}
+	if days = min(7, int(spare/perDay)); days == 0 {
+		return true, "charge_tonight", 0
+	}
+	return true, "wait", days
+}
+
 func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain.User) {
 	st := s.eng.State()
 	settings, _ := s.db.GetSettings()
@@ -162,13 +195,11 @@ func (s *Server) handleV1State(w http.ResponseWriter, _ *http.Request, _ *domain
 
 		var commuteAdvice any
 		if vv.Assistant != nil {
-			action := "charge_tonight"
-			if vv.Assistant.Kind == "wait_cheap" {
-				action = "wait"
-			}
+			enabled, action, days := s.chargeNeed(v, copenhagenNow())
 			commuteAdvice = map[string]any{
+				"enabled":        enabled,
 				"action":         action,
-				"can_wait_days":  vv.Assistant.CanWaitDays,
+				"can_wait_days":  days,
 				"summary":        vv.Assistant.Headline,
 				"recommendation": vv.Assistant.Detail,
 				"lfp_tip":        vv.Assistant.LFPTip,
@@ -537,6 +568,9 @@ func (s *Server) handleV1CheapFill(w http.ResponseWriter, r *http.Request, u *do
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if strings.EqualFold(body.Answer, "yes") {
+		defer s.eng.BeginChoice()()
+		s.saving.Lock()
+		defer s.saving.Unlock()
 		if vehicles, err := s.db.ListVehicles(); err == nil {
 			for _, v := range vehicles {
 				if v.ID == id {
@@ -554,6 +588,9 @@ func (s *Server) handleV1CheapFill(w http.ResponseWriter, r *http.Request, u *do
 }
 
 func (s *Server) handleV1PatchCharger(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	defer s.eng.BeginChoice()()
+	s.saving.Lock()
+	defer s.saving.Unlock()
 	id := r.PathValue("id")
 	chargers, err := s.db.ListChargers()
 	if err != nil {

@@ -33,6 +33,7 @@ import {
   type User,
 } from "../api/client";
 import { ModalSheet } from "../components/ModalSheet";
+import { NumberInput } from "../components/NumberInput";
 
 interface Props {
   /** Åbn direkte på ugeplanen for denne bil */
@@ -632,6 +633,7 @@ export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, o
                         <div className="grid grid-cols-2 gap-1.5">
                           <input
                             type="time"
+                            aria-label={`Klar senest, ${label.toLowerCase()}`}
                             disabled={!d.enabled}
                             value={d.ready_by}
                             onChange={(e) =>
@@ -640,19 +642,11 @@ export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, o
                             className="px-2 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs tabular disabled:opacity-40"
                           />
                           <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              min={30}
-                              max={100}
-                              step={5}
+                            <NumberInput
+                              label={`Mål i procent, ${label.toLowerCase()}`}
                               disabled={!d.enabled}
                               value={d.target_soc}
-                              onChange={(e) =>
-                                setWpDays((prev) => ({
-                                  ...prev,
-                                  [k]: { ...d, target_soc: Number(e.target.value) || 80 },
-                                }))
-                              }
+                              onChange={(n) => setWpDays((prev) => ({ ...prev, [k]: { ...d, target_soc: n } }))}
                               className="w-full px-2 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs tabular disabled:opacity-40"
                             />
                             <span className="text-[11px] text-[var(--ink-muted)]">%</span>
@@ -667,6 +661,13 @@ export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, o
                   type="button"
                   disabled={saving}
                   onClick={async () => {
+                    for (const [i, day] of DAY_LABELS.entries()) {
+                      const d = wpDays[String(i)];
+                      if (!d?.enabled) continue;
+                      if (!d.ready_by) return onToast(`Vælg et klokkeslæt for ${day.toLowerCase()}`, true);
+                      if (!(d.target_soc >= 20 && d.target_soc <= 100))
+                        return onToast(`Skriv et mål mellem 20 og 100 % for ${day.toLowerCase()}`, true);
+                    }
                     setSaving(true);
                     try {
                       await api.patchVehicle(activeSchedVehicle.id, {
@@ -862,7 +863,7 @@ export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, o
               checked={asBool(s.refund_enabled, false)}
               onChange={(v) => setField("refund_enabled", v ? "1" : "0")}
             />
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label="Elrefusionssats (kr/kWh)">
                 <input
                   className={INPUT_CLS}
@@ -881,20 +882,7 @@ export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, o
                   onChange={(e) => setField("business_rate_kr", e.target.value)}
                 />
               </Field>
-              <Field label="Skæringsdag i måneden (0 = kalendermåned)">
-                <input
-                  className={INPUT_CLS}
-                  type="number"
-                  min={0}
-                  max={28}
-                  value={s.business_cutoff_day || "0"}
-                  onChange={(e) => setField("business_cutoff_day", e.target.value)}
-                />
-              </Field>
             </div>
-            <Field label="Anlægsnavn (site_name)">
-              <input className={INPUT_CLS} value={s.site_name || "EV Ledger"} onChange={(e) => setField("site_name", e.target.value)} />
-            </Field>
             <button
               type="button"
               disabled={saving}
@@ -904,8 +892,6 @@ export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, o
                     refund_enabled: asBool(s.refund_enabled, false),
                     refund_rate_kr: s.refund_rate_kr || "0.89",
                     business_rate_kr: s.business_rate_kr || "3.81",
-                    business_cutoff_day: s.business_cutoff_day || "0",
-                    site_name: s.site_name || "EV Ledger",
                   },
                   "Økonomiindstillinger gemt",
                 )
@@ -1273,21 +1259,7 @@ export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, o
                   onChange={(e) => setField("public_base_url", e.target.value)}
                 />
               </Field>
-              <Field label="Tailscale værtsnavn">
-                <input
-                  className={INPUT_CLS}
-                  placeholder="evledger"
-                  value={s.remote_access_hostname || ""}
-                  onChange={(e) => setField("remote_access_hostname", e.target.value)}
-                />
-              </Field>
             </div>
-
-            <ToggleRow
-              label="Kræv tofaktor (2FA) ved login udefra"
-              checked={asBool(s.require_2fa_external, false)}
-              onChange={(v) => setField("require_2fa_external", v ? "1" : "0")}
-            />
 
             <button
               type="button"
@@ -1296,8 +1268,6 @@ export function SettingsPage({ weekPlanFor, state, user, theme, onThemeChange, o
                 void savePatch(
                   {
                     public_base_url: s.public_base_url || "",
-                    remote_access_hostname: s.remote_access_hostname || "",
-                    require_2fa_external: asBool(s.require_2fa_external, false),
                   },
                   "Sikkerhed & fjernadgang gemt",
                 )

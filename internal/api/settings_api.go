@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -114,6 +115,19 @@ func (s *Server) handlePatchFullSettings(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	if url, ok := body["ha_url"].(string); ok {
+		url = strings.TrimRight(strings.TrimSpace(url), "/")
+		token, _ := body["ha_token"].(string)
+		if sec := s.eng.Secrets(); sec != nil && url != "" && strings.TrimSpace(token) == "" {
+			saved, _ := s.db.GetSettings()
+			curURL, curTok := sec.HA()
+			if curTok != "" && strings.TrimRight(curURL, "/") != url && strings.TrimRight(saved["ha_url"], "/") != url {
+				writeError(w, http.StatusBadRequest, "Skriv også nøglen til Home Assistant, når adressen er en ny")
+				return
+			}
+		}
+	}
+
 	priceChanged := false
 	haChanged := false
 	newHAURL := ""
@@ -125,7 +139,7 @@ func (s *Server) handlePatchFullSettings(w http.ResponseWriter, r *http.Request,
 		if !allowedSettingsKeys[k] {
 			continue
 		}
-		val := strings.TrimSpace(fmt.Sprint(v))
+		val := dotNumber(strings.TrimSpace(fmt.Sprint(v)))
 		if v == nil {
 			val = ""
 		}
@@ -214,6 +228,16 @@ func (s *Server) handleStromligningDiscover(w http.ResponseWriter, r *http.Reque
 }
 
 // --- Home Assistant Test, Testbesked, Selvtjek & Fjernadgang ---
+
+var commaNumber = regexp.MustCompile(`^-?\d+,\d+$`)
+
+// dotNumber laver et dansk tal som "1,25" om til "1.25", så det ikke bliver sprunget over i beregningerne.
+func dotNumber(v string) string {
+	if commaNumber.MatchString(v) {
+		return strings.Replace(v, ",", ".", 1)
+	}
+	return v
+}
 
 func (s *Server) handleHATest(w http.ResponseWriter, r *http.Request, _ *domain.User) {
 	var body struct {
@@ -494,6 +518,9 @@ func (s *Server) handleCreateCharger(w http.ResponseWriter, r *http.Request, u *
 }
 
 func (s *Server) handlePatchChargerFull(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	defer s.eng.BeginChoice()()
+	s.saving.Lock()
+	defer s.saving.Unlock()
 	id := r.PathValue("id")
 	chargers, err := s.db.ListChargers()
 	if err != nil {
@@ -1010,6 +1037,6 @@ func (s *Server) handleExportTripsCSV(w http.ResponseWriter, _ *http.Request, _ 
 			biz = "Erhverv"
 		}
 		fmt.Fprintf(w, "%s;%s;%s;%.1f;%s;%s;%s;%s;%s\n",
-			t.StartedAt, t.EndedAt, t.VehicleName, t.DistanceKm, s0, s1, tmp, biz, strings.ReplaceAll(t.Purpose, ";", ","))
+			csvTime(t.StartedAt), csvTime(t.EndedAt), t.VehicleName, t.DistanceKm, s0, s1, tmp, biz, strings.ReplaceAll(t.Purpose, ";", ","))
 	}
 }

@@ -90,14 +90,14 @@ func defaultMode(v domain.Vehicle) domain.ChargeMode {
 
 // endOneTime sætter engangsvalg tilbage. Når kablet tages ud, gælder det "Lad nu", "Pause", "Manuel" og mål for denne gang.
 // Når målet er nået, gælder det kun "Lad nu".
-func (e *Engine) endOneTime(v *domain.Vehicle, unplugged bool, now time.Time) {
+func (e *Engine) endOneTime(v *domain.Vehicle, unplugged, keepChoice bool, now time.Time) {
 	why := "målet er nået"
 	oneTime := v.ChargeMode == domain.ModeNow
 	if unplugged {
 		why = "kablet er taget ud"
 		oneTime = oneTime || v.ChargeMode == domain.ModePause || v.ChargeMode == domain.ModeOff || v.ChargeMode == domain.ModeManual
 	}
-	if to := defaultMode(*v); oneTime && to != v.ChargeMode {
+	if to := defaultMode(*v); oneTime && !keepChoice && to != v.ChargeMode {
 		if ok, err := e.db.EndOneTimeMode(v.ID, string(v.ChargeMode), string(to)); err == nil && ok {
 			e.db.AppendEvent("vehicle", "info", v.ID, fmt.Sprintf("%s: %s – tilbage til den normale tilstand (%s → %s)", v.Name, why, v.ChargeMode, to), "engangsvalg", "ok")
 			v.ChargeMode = to
@@ -143,6 +143,10 @@ const (
 	keyLimit    = "limit:"
 	keyZaptec   = "zaptec_cmd:"
 	keySoc      = "soc_at:"
+	keyPending  = "pending:"
+	keyMorning  = "morning:"
+	keyOwnPlug  = "own_plug:"
+	keyTrip     = "trip:"
 )
 
 // remember gemmer en værdi, hvis den er ændret. every sætter en bund for, hvor tit der skrives.
@@ -212,9 +216,63 @@ func (e *Engine) controllerFor(chargerID string) *core.Controller {
 	if raw := e.recall(keyGovernor + chargerID); raw != "" {
 		_ = e.governor.Import(chargerID, []byte(raw))
 	}
+	e.recallPending(chargerID, c)
 	e.sessions.ImportCharge(chargerID, e.recall(keyCharge+chargerID))
 	e.controllers[chargerID] = c
 	return c
+}
+
+// pendingCommand er en kommando, der er ved at blive sendt. Den gemmes først, så en genstart midt i det ikke sender den igen.
+type pendingCommand struct {
+	Action  domain.Action   `json:"action"`
+	Code    string          `json:"code"`
+	At      time.Time       `json:"at"`
+	Control json.RawMessage `json:"control"` // Styringens hukommelse i det øjeblik
+}
+
+func (e *Engine) markPending(chargerID string, ctrl *core.Controller, out core.ControlOutput, now time.Time) {
+	mem, err := ctrl.Export()
+	if err != nil {
+		return
+	}
+	if raw, err := json.Marshal(pendingCommand{Action: out.Action, Code: out.StatusCode, At: now, Control: mem}); err == nil {
+		e.remember(keyPending+chargerID, string(raw), now, 0)
+	}
+}
+
+// recallPending: stoppede serveren midt i en kommando, regnes den for sendt.
+func (e *Engine) recallPending(chargerID string, c *core.Controller) {
+	var p pendingCommand
+	raw := e.recall(keyPending + chargerID)
+	if raw == "" || json.Unmarshal([]byte(raw), &p) != nil || !p.At.After(c.Snapshot().LastCommandAt) {
+		return
+	}
+	if len(p.Control) > 0 && c.Import(p.Control) != nil {
+		return
+	}
+	c.Commit(core.ControlOutput{Action: p.Action, StatusCode: p.Code}, core.CommandSent, p.At)
+	e.governor.Record(chargerID, p.Action, true)
+}
+
+// learnRate husker, hvor hurtigt bilen faktisk lader. Der læres én gang pr. svar fra ladeboksen, og ikke mens varmen i bilen
+// er tændt, for så går noget af strømmen til kabinen.
+func (e *Engine) learnRate(ch domain.Charger, tel domain.ChargerTelemetry, v domain.Vehicle, vt *domain.VehicleTelemetry) {
+	if !tel.Online || tel.State != domain.ChargerCharging || tel.PowerW < 2000 || v.Soc == nil || tel.UpdatedAt.Equal(e.learnedAt[ch.ID]) {
+		return
+	}
+	e.learnedAt[ch.ID] = tel.UpdatedAt
+	learned, err := e.db.GetLearnedRates(v.ID)
+	if err != nil {
+		return
+	}
+	var existing *domain.RateBand
+	if rb, ok := learned[core.RateBandIndex(*v.Soc)]; ok {
+		existing = &rb
+	}
+	climate := vt != nil && vt.ClimateOn != nil && *vt.ClimateOn
+	if updated, ok := core.LearnRate(existing, *v.Soc, tel.PowerW/1000, core.NominalPowerKw(ch.MaxCurrentA, ch.Phases), climate, true); ok && updated != nil {
+		_ = e.db.SaveLearnedRate(v.ID, *updated)
+	}
 }
 
 // controlInput samler det, styringen skal vide om boks, bil og mål.
@@ -358,7 +416,9 @@ func (e *Engine) linkedChargers() []domain.Charger {
 func (e *Engine) UserChoseMode(vehicleID string) {
 	for _, ch := range e.linkedChargers() {
 		if ch.ActiveVehicleID == vehicleID {
-			e.controllerFor(ch.ID).UserChoseMode()
+			now := e.clock().UTC()
+			e.controllerFor(ch.ID).UserChoseMode(now)
+			e.saveMemory(ch.ID, now)
 		}
 	}
 }
@@ -368,14 +428,52 @@ func (e *Engine) leaveDryRun() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for id := range e.controllers {
-		e.controllers[id] = core.NewController()
+		e.controllers[id] = e.controllers[id].AfterDryRun()
 	}
 }
 
-// ownCarPlugged: husets egen bil melder selv, at den sidder i hjemme.
-func (e *Engine) ownCarPlugged(vehicleID string) bool {
+func (e *Engine) noteOwnPlug(vehicleID string, in bool, at time.Time) {
+	if at.IsZero() {
+		at = e.clock()
+	}
+	at = at.UTC()
+	e.memMu.Lock()
+	last, known := e.ownPlug[vehicleID]
+	if known && at.Before(last.at) {
+		e.memMu.Unlock()
+		return
+	}
+	e.ownPlug[vehicleID] = ownPlug{in: in, at: at}
+	e.memMu.Unlock()
+	value := ""
+	if in {
+		value = at.Format(time.RFC3339)
+	}
+	every := 10 * time.Minute
+	if !known {
+		e.recall(keyOwnPlug + vehicleID) // Ellers bliver en gammel melding fra før en genstart liggende
+	}
+	if !known || last.in != in {
+		every = 0
+	}
+	e.remember(keyOwnPlug+vehicleID, value, at, every)
+}
+
+// ownCarPlugged: husets egen bil har selv meldt, at den sidder i hjemme, og kablet har ikke været ude siden.
+func (e *Engine) ownCarPlugged(vehicleID, chargerID string) bool {
 	v := e.vehicleByID(vehicleID)
-	if v == nil || !followsTesla(*v) || !v.Plugged {
+	if v == nil || !followsTesla(*v) {
+		return false
+	}
+	e.memMu.Lock()
+	own, known := e.ownPlug[vehicleID]
+	e.memMu.Unlock()
+	if !known { // Efter en genstart
+		at, err := time.Parse(time.RFC3339, e.recall(keyOwnPlug+vehicleID))
+		own = ownPlug{in: err == nil, at: at}
+	}
+	box := e.controllerFor(chargerID).Snapshot()
+	if !own.in || !own.at.After(box.OutAt) || own.at.Before(box.PluggedAt.Add(-2*time.Minute)) {
 		return false
 	}
 	tel, err := e.db.GetVehicleTelemetry(vehicleID)
@@ -413,11 +511,19 @@ func (e *Engine) vehicleByID(id string) *domain.Vehicle {
 func (e *Engine) markUser(chargerID string, action domain.Action) {
 	ctrl := e.controllerFor(chargerID)
 	now := e.clock().UTC()
+	defer e.saveMemory(chargerID, now)
 	if action == domain.ActionStart {
 		ctrl.MarkUserStart(now)
 		return
 	}
-	if ctrl.MarkUserStop(now) {
+	chargeNow := false
+	for _, ch := range e.linkedChargers() {
+		if ch.ID == chargerID {
+			v := e.vehicleByID(ch.ActiveVehicleID)
+			chargeNow = v != nil && v.ChargeMode == domain.ModeNow
+		}
+	}
+	if ctrl.MarkUserStop(now, chargeNow) {
 		e.db.AppendEvent("charge", "info", chargerID, "Ladningen er stoppet, til du trykker Smart eller Lad nu, eller kablet tages ud", "stoppet af dig", "ok")
 	}
 }
@@ -445,7 +551,7 @@ var planChangeText = map[string]string{
 func (e *Engine) logPlan(v domain.Vehicle, change string, g goal, plan core.PlanResult, price *float64) {
 	msg := fmt.Sprintf("%s: %s", v.Name, planChangeText[change])
 	if len(plan.Blocks) > 0 && change != "done" {
-		msg += fmt.Sprintf(" · %.1f kWh, ca. %.2f kr", plan.PlannedKwh, plan.PlannedCost)
+		msg += fmt.Sprintf(" · %s kWh, ca. %s kr.", dk(plan.PlannedKwh, 1), dk(plan.PlannedCost, 2))
 	}
 	e.db.AppendEvent("plan", "info", v.ID, msg, decisionDetail(v.Soc, g, plan, price, e.loc), "ok")
 	if len(plan.Blocks) > 0 {
@@ -456,7 +562,11 @@ func (e *Engine) logPlan(v domain.Vehicle, change string, g goal, plan core.Plan
 }
 
 // notifyFinished siger kun "færdigladet", når målet faktisk er nået. En pause midt i natten giver ingen besked.
-func (e *Engine) notifyFinished(targets string, s domain.ChargeSession, reached bool, state domain.ChargerState) {
+// Bliver bilen færdig om natten, venter beskeden til kl. 6, så telefonen er stille.
+func (e *Engine) notifyFinished(targets string, s domain.ChargeSession, reached bool, target float64, state domain.ChargerState, now time.Time) {
+	if s.StartSoc != nil && *s.StartSoc >= target-1.5 {
+		return // Bilen var allerede færdig og har kun brugt strøm til varme
+	}
 	title := s.VehicleName + " er færdigladet"
 	if !reached {
 		if state != domain.ChargerDisconnected {
@@ -464,23 +574,77 @@ func (e *Engine) notifyFinished(targets string, s domain.ChargeSession, reached 
 		}
 		title = s.VehicleName + ": kablet er taget ud"
 	}
-	msg := fmt.Sprintf("%.1f kWh · %.2f %s", s.Kwh, s.Cost, s.Currency)
+	msg := fmt.Sprintf("%s kWh · %s %s", dk(s.Kwh, 1), dk(s.Cost, 2), currencyWord(s.Currency))
 	if s.StartSoc != nil && s.EndSoc != nil {
-		msg = fmt.Sprintf("%.0f%% → %.0f%% · %s", *s.StartSoc, *s.EndSoc, msg)
+		msg = fmt.Sprintf("%.0f %% → %.0f %% · %s", *s.StartSoc, *s.EndSoc, msg)
+	}
+	if reached && e.quietNow(now) {
+		if raw, err := json.Marshal(morningMessage{Title: title, Text: msg}); err == nil {
+			e.remember(keyMorning+s.VehicleID, string(raw), now, 0)
+			return
+		}
 	}
 	e.notify(targets, title, msg)
 }
 
+// morningMessage er en besked, der venter på, at natten er slut. Den gemmes, så en genstart ikke taber den.
+type morningMessage struct {
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+func (e *Engine) quietNow(now time.Time) bool {
+	h := now.In(e.loc).Hour()
+	return h >= 22 || h < 6
+}
+
+// tellMorning sender nattens "færdigladet", når klokken er 6.
+func (e *Engine) tellMorning(targets string, vehicles []domain.Vehicle, now time.Time) {
+	if e.quietNow(now) {
+		return
+	}
+	for _, v := range vehicles {
+		var m morningMessage
+		key := keyMorning + v.ID
+		e.memMu.Lock()
+		known, seen := e.saved[key]
+		e.memMu.Unlock()
+		raw := known.value
+		if !seen {
+			raw = e.recall(key)
+		}
+		if raw == "" {
+			continue
+		}
+		e.remember(key, "", now, 0)
+		if json.Unmarshal([]byte(raw), &m) == nil {
+			e.notify(targets, m.Title, m.Text)
+		}
+	}
+}
+
+// saveMemory gemmer brugerens valg med det samme, så en genstart i samme øjeblik ikke glemmer det.
+func (e *Engine) saveMemory(chargerID string, now time.Time) {
+	e.controlSave.Lock()
+	defer e.controlSave.Unlock()
+	if raw, err := e.controllerFor(chargerID).Export(); err == nil {
+		e.remember(keyControl+chargerID, string(raw), now, 0)
+	}
+}
+
 func (e *Engine) saveControl(ch domain.Charger, now time.Time) {
+	e.controlSave.Lock()
 	if raw, err := e.controllerFor(ch.ID).Export(); err == nil {
 		e.remember(keyControl+ch.ID, string(raw), now, e.controlSaveEvery(ch.ID, raw))
 	}
+	e.controlSave.Unlock()
 	if raw, err := e.governor.Export(ch.ID); err == nil {
 		e.remember(keyGovernor+ch.ID, string(raw), now, 0)
 	}
 	if ch.Driver == "zaptec" {
 		e.remember(keyZaptec+ch.ID, e.zaptecFor(ch).LastCommand(), now, 0)
 	}
+	e.remember(keyPending+ch.ID, "", now, 0) // Kommandoen står nu i styringens egen hukommelse
 	e.remember(keyCharge+ch.ID, e.sessions.ExportCharge(ch.ID), now, chargeSaveEvery(e.sessions.HasCharge(ch.ID)))
 }
 
@@ -620,18 +784,24 @@ func (e *Engine) syncCarLimit(ctx context.Context, now time.Time, v domain.Vehic
 // --- Kommandoer og beskeder ---
 
 // runCommand sender styringens forslag gennem kommandovagten og fortæller styringen, hvad der skete.
-func (e *Engine) runCommand(ctx context.Context, now time.Time, ch domain.Charger, v *domain.Vehicle, ctrl *core.Controller, out core.ControlOutput, detail string) {
+// Har brugeren trykket på noget, siden runden begyndte, sendes der ikke noget. Næste runde bruger det nye valg.
+func (e *Engine) runCommand(ctx context.Context, now time.Time, round int64, ch domain.Charger, v *domain.Vehicle, ctrl *core.Controller, out core.ControlOutput, detail string) {
 	dec := e.governor.Allow(ch.ID, out.Action, out.Priority)
 	if !dec.Allowed {
 		ctrl.Commit(out, core.CommandRejected, now)
 		note := string(out.Action) + ":" + dec.Code
 		if e.lastRejected[ch.ID] != note {
 			e.lastRejected[ch.ID] = note
-			e.db.AppendEvent("governor", "warn", ch.ID, fmt.Sprintf("%s venter: %s", ch.Name, out.Action), dec.Reason, "prøves igen")
+			e.db.AppendEvent("governor", "warn", ch.ID, fmt.Sprintf("%s venter med: %s", ch.Name, Word(string(out.Action))), dec.Reason, "prøves igen")
 		}
 		return
 	}
 	delete(e.lastRejected, ch.ID)
+	if e.choiceSince(round) {
+		ctrl.Commit(out, core.CommandRejected, now)
+		return
+	}
+	e.markPending(ch.ID, ctrl, out, now)
 
 	// Ladeboksen svarer med det samme eller slet ikke. En langsom sky må ikke holde resten af runden tilbage.
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -666,7 +836,7 @@ func (e *Engine) runCommand(ctx context.Context, now time.Time, ch domain.Charge
 	if detail != "" {
 		reason += " · " + detail
 	}
-	e.db.AppendEvent("charge", sev, ch.ID, fmt.Sprintf("%s → %s", ch.Name, out.Action), reason, resStr)
+	e.db.AppendEvent("charge", sev, ch.ID, fmt.Sprintf("%s → %s", ch.Name, Word(string(out.Action))), reason, resStr)
 }
 
 // sendAlerts lægger beskeder i loggen og på telefonen. Hver sendes kun én gang, så den prøves igen, hvis den ikke kommer af sted.
@@ -718,7 +888,7 @@ func decisionDetail(soc *float64, g goal, plan core.PlanResult, price *float64, 
 	}
 	parts = append(parts, "klar "+g.Deadline.In(loc).Format("02/01 15:04"))
 	if price != nil {
-		parts = append(parts, fmt.Sprintf("pris %.2f kr", *price))
+		parts = append(parts, fmt.Sprintf("pris %s kr.", dk(*price, 2)))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -728,16 +898,22 @@ func (e *Engine) SetMaxCurrent(ctx context.Context, ch domain.Charger, actor str
 	if e.State().DryRun || (ch.Driver != "zaptec" && ch.Driver != "goe") {
 		return
 	}
-	dec := e.governor.Allow(ch.ID, domain.ActionSetCurrent, true)
+	e.sendGuarded(ctx, ch, domain.ActionSetCurrent, int(math.Round(ch.MaxCurrentA)), fmt.Sprintf("%s → største strøm %.0f A", ch.Name, ch.MaxCurrentA), actor)
+}
+
+// sendGuarded sender en kommando uden om planen, men gennem samme kommandovagt. Den er sand, når der er sendt noget.
+func (e *Engine) sendGuarded(ctx context.Context, ch domain.Charger, action domain.Action, amps int, title, actor string) bool {
+	dec := e.governor.Allow(ch.ID, action, true)
 	res, sev := "ok", "info"
 	if !dec.Allowed {
 		res, sev = dec.Reason, "warn"
 	} else {
-		err := e.executeChargerCommand(ctx, ch, domain.ActionSetCurrent, int(math.Round(ch.MaxCurrentA)))
-		e.governor.Record(ch.ID, domain.ActionSetCurrent, err == nil)
+		err := e.executeChargerCommand(ctx, ch, action, amps)
+		e.governor.Record(ch.ID, action, err == nil)
 		if err != nil {
 			res, sev = err.Error(), "error"
 		}
 	}
-	e.db.AppendEvent("charge", sev, ch.ID, fmt.Sprintf("%s → største strøm %.0f A", ch.Name, ch.MaxCurrentA), actor, res)
+	e.db.AppendEvent("charge", sev, ch.ID, title, actor, res)
+	return dec.Allowed
 }

@@ -15,6 +15,7 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [setupRequired, setSetupRequired] = useState(false);
   const [authLoaded, setAuthLoaded] = useState(false);
+  const [authFailed, setAuthFailed] = useState(false);
 
   const [state, setState] = useState<DashboardState | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
@@ -22,6 +23,7 @@ export function App() {
   // Sat, når Ladeplan sender en administrator videre til ugeplanen
   const [weekPlanFor, setWeekPlanFor] = useState<string | null>(null);
   const [sseOnline, setSseOnline] = useState(false);
+  const [stale, setStale] = useState(false); // Forbindelsen har været væk i mere end 10 sekunder
   const [toast, setToast] = useState<{ msg: string; err: boolean } | null>(null);
 
   const [theme, setTheme] = useState<"dark" | "light">(() => {
@@ -44,8 +46,10 @@ export function App() {
       const me = await api.authMe();
       setSetupRequired(me.setup_required);
       setUser(me.user);
-    } finally {
+      setAuthFailed(false);
       setAuthLoaded(true);
+    } catch {
+      setAuthFailed(true); // Serveren svarer ikke. Det er ikke det samme som at være logget ud.
     }
   }, []);
 
@@ -65,32 +69,103 @@ export function App() {
     void loadAuth();
   }, [loadAuth]);
 
-  // Live SSE-strøm (/api/v2/events) med automatisk browser-reconnect
   useEffect(() => {
-    if (!user) return;
-    void refreshState();
-    const es = new EventSource("/api/v2/events");
-    es.onopen = () => setSseOnline(true);
-    es.onerror = () => setSseOnline(false);
-    es.addEventListener("state", (ev) => {
-      try {
-        const next = JSON.parse((ev as MessageEvent).data) as DashboardState;
-        setState(next);
+    if (!authFailed) return;
+    const t = window.setInterval(() => void loadAuth(), 3000);
+    return () => window.clearInterval(t);
+  }, [authFailed, loadAuth]);
+
+  // Live-strømmen fra serveren. Browseren prøver selv igen, når linjen ryger, men ikke efter et fejlsvar (fx mens
+  // serveren opdateres). Derfor åbnes den igen her, og et udløbet login fører til login-siden.
+  const userId = user?.id;
+  useEffect(() => {
+    if (userId == null) return;
+    let es: EventSource | null = null;
+    let timer = 0;
+    let ended = false;
+    let heardAt = Date.now();
+
+    const open = () => {
+      es?.close();
+      const src = new EventSource("/api/v2/events");
+      es = src;
+      heardAt = Date.now();
+      src.onopen = () => {
+        heardAt = Date.now();
         setSseOnline(true);
-        if (next.vehicles.length > 0) {
-          setSelectedVehicleId((cur) => cur || next.vehicles[0].vehicle.id);
+      };
+      src.onerror = () => {
+        setSseOnline(false);
+        if (src.readyState === EventSource.CLOSED) again(3000);
+      };
+      src.addEventListener("state", (ev) => {
+        heardAt = Date.now();
+        try {
+          const next = JSON.parse((ev as MessageEvent).data) as DashboardState;
+          setState(next);
+          setSseOnline(true);
+          if (next.vehicles.length > 0) {
+            setSelectedVehicleId((cur) => cur || next.vehicles[0].vehicle.id);
+          }
+        } catch {
+          /* ignorer malformed frame */
         }
-      } catch {
-        /* ignorer malformed frame */
+      });
+    };
+
+    const again = (wait: number) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(async () => {
+        try {
+          const me = await api.authMe();
+          if (ended) return;
+          if (!me.user) {
+            setUser(null);
+            return;
+          }
+          open();
+        } catch {
+          if (!ended) again(3000);
+        }
+      }, wait);
+    };
+
+    // Telefonen kan have sovet, uden at browseren opdager, at linjen er død.
+    const check = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - heardAt > 45000 || es?.readyState === EventSource.CLOSED) {
+        setSseOnline(false);
+        es?.close();
+        again(0);
       }
-    });
-    return () => es.close();
-  }, [user, refreshState]);
+    };
+
+    void refreshState();
+    open();
+    const watch = window.setInterval(check, 15000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      ended = true;
+      window.clearTimeout(timer);
+      window.clearInterval(watch);
+      document.removeEventListener("visibilitychange", check);
+      es?.close();
+    };
+  }, [userId, refreshState]);
+
+  useEffect(() => {
+    if (sseOnline) {
+      setStale(false);
+      return;
+    }
+    const t = window.setTimeout(() => setStale(true), 10000);
+    return () => window.clearTimeout(t);
+  }, [sseOnline]);
 
   if (!authLoaded) {
     return (
-      <div className="min-h-[100dvh] flex items-center justify-center text-sm text-[var(--ink-muted)]">
-        Indlæser EV Ledger...
+      <div className="min-h-[100dvh] flex items-center justify-center text-sm text-[var(--ink-muted)]" role="status">
+        {authFailed ? "Kan ikke få forbindelse til EV Ledger. Prøver igen..." : "Indlæser EV Ledger..."}
       </div>
     );
   }
@@ -197,6 +272,12 @@ export function App() {
             />
           </div>
         </header>
+
+        {stale && (
+          <div role="status" className="bg-[var(--warn-soft)] border-b border-[var(--warn)]/25 px-4 py-2 text-xs text-center text-[var(--ink)]">
+            Ingen forbindelse. Tallene kan være gamle.
+          </div>
+        )}
 
         {/* Prøvekørsel-banner */}
         {state?.dry_run && (

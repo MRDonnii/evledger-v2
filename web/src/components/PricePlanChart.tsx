@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChartPoint } from "../api/client";
 import { fmtPrice } from "../lib/format";
 
@@ -15,6 +15,22 @@ export function PricePlanChart({ points, currency }: Props) {
   const [rangeH, setRangeH] = useState<12 | 24 | 36 | 0>(24);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const [W, setW] = useState(720); // Grafen tegnes i sin rigtige bredde, så tallene ikke skrumper på en telefon
+
+  const hasPoints = points.length > 0;
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setW(Math.max(280, w));
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [hasPoints]);
+  const narrow = W < 480;
 
   const visible = useMemo(() => {
     if (rangeH === 0) return points;
@@ -31,9 +47,8 @@ export function PricePlanChart({ points, currency }: Props) {
   }
 
   const maxPrice = Math.max(0.8, ...visible.map((p) => p.price)) * 1.18;
-  const W = 720;
-  const H = 228;
-  const padL = 44;
+  const H = narrow ? 200 : 228;
+  const padL = narrow ? 30 : 44;
   const padR = 36;
   const padT = 26;
   const padB = 28;
@@ -104,7 +119,8 @@ export function PricePlanChart({ points, currency }: Props) {
       <svg
         ref={svgRef}
         viewBox={`0 0 ${W} ${H}`}
-        className="w-full h-auto select-none touch-none"
+        height={H}
+        className="w-full select-none touch-none"
         role="img"
         aria-label="Elpriser og planlagte ladetimer"
         onPointerDown={(e) => {
@@ -185,7 +201,7 @@ export function PricePlanChart({ points, currency }: Props) {
         {/* X-akse klokkeslæt */}
         {visible.map((pt, i) => {
           const d = new Date(pt.start);
-          const stepH = rangeH === 12 ? 2 : rangeH === 24 ? 3 : rangeH === 36 ? 6 : 12;
+          const stepH = rangeH === 12 ? (narrow ? 3 : 2) : rangeH === 24 ? (narrow ? 6 : 3) : rangeH === 36 ? (narrow ? 12 : 6) : 12;
           const show = i === 0 || (d.getMinutes() === 0 && d.getHours() % stepH === 0);
           if (!show) return null;
           const cx = padL + i * stepX + stepX / 2;

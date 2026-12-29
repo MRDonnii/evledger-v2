@@ -18,10 +18,11 @@ import (
 )
 
 type rig struct {
-	t   *testing.T
-	db  *store.DB
-	srv *Server
-	box atomic.Value // Zaptecs tal for boksen: 1 tom, 2 bil sat i
+	t    *testing.T
+	db   *store.DB
+	srv  *Server
+	box  atomic.Value // Zaptecs tal for boksen: 1 tom, 2 bil sat i
+	slow atomic.Int64 // Så længe er skyen om at svare
 }
 
 func newRig(t *testing.T, change func(*domain.Vehicle)) *rig {
@@ -33,6 +34,7 @@ func newRig(t *testing.T, change func(*domain.Vehicle)) *rig {
 			_, _ = w.Write([]byte(`{"access_token":"x","expires_in":999999}`))
 			return
 		}
+		time.Sleep(time.Duration(r.slow.Load()))
 		ts := time.Now().UTC().Format("2006-01-02T15:04:05")
 		_ = json.NewEncoder(w).Encode([]map[string]any{
 			{"StateId": -2, "ValueAsString": "1", "Timestamp": ts}, {"StateId": 710, "ValueAsString": r.box.Load(), "Timestamp": ts},

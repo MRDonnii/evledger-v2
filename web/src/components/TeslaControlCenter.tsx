@@ -846,7 +846,7 @@ export function TeslaControlCenter({
                     <span className="text-base font-bold tabular text-[var(--charge)]">{limitDraft} %</span>
                   </div>
                   <input
-                    type="range"
+                    type="range" aria-label="Bilens egen grænse i procent"
                     min={50}
                     max={100}
                     step={5}
@@ -895,7 +895,7 @@ export function TeslaControlCenter({
                     </span>
                   </div>
                   <input
-                    type="range"
+                    type="range" aria-label="Ladestrøm i bilen i ampere"
                     min={5}
                     max={Math.max(16, maxAmps)}
                     step={1}
@@ -1040,7 +1040,7 @@ export function TeslaControlCenter({
                     </span>
                   </div>
                   <input
-                    type="range"
+                    type="range" aria-label="Hastighedsgrænse i km/t"
                     min={80}
                     max={190}
                     step={5}
@@ -1842,7 +1842,7 @@ function ClimatePlanCard({
             <span className="font-bold tabular text-[var(--warn)]">{tempC.toFixed(1).replace(".", ",")}°C</span>
           </div>
           <input
-            type="range"
+            type="range" aria-label="Måltemperatur i grader"
             min={16}
             max={28}
             step={0.5}
@@ -1855,7 +1855,7 @@ function ClimatePlanCard({
         <div className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--line)] grid grid-cols-2 gap-2">
           <div>
             <label className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">Start før</label>
-            <select
+            <select aria-label="Start før"
               value={leadMin}
               onChange={(e) => setLeadMin(Number(e.target.value))}
               className="w-full px-2 py-1.5 rounded-lg bg-transparent border border-[var(--line)] text-xs font-semibold"
@@ -1869,7 +1869,7 @@ function ClimatePlanCard({
           </div>
           <div>
             <label className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">Stop efter</label>
-            <select
+            <select aria-label="Stop efter"
               value={stopAfterMin}
               onChange={(e) => setStopAfterMin(Number(e.target.value))}
               className="w-full px-2 py-1.5 rounded-lg bg-transparent border border-[var(--line)] text-xs font-semibold"
@@ -1950,7 +1950,7 @@ function ClimatePlanCard({
             <span>Fast ugeplan: {weeklyEnabled ? "Aktiv" : "Fra"}</span>
           </button>
           <input
-            type="time"
+            type="time" aria-label="Klokkeslæt for fast ugeplan"
             value={weeklyTime}
             onChange={(e) => setWeeklyTime(e.target.value)}
             className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs font-semibold tabular"

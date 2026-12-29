@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
 interface Props {
@@ -8,7 +8,36 @@ interface Props {
   children: ReactNode;
 }
 
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]';
+
 export function ModalSheet({ open, title, onClose, children }: Props) {
+  const panel = useRef<HTMLDivElement | null>(null);
+
+  // Fokus flyttes ind i arket, bliver der, og går tilbage til knappen, når arket lukkes.
+  useEffect(() => {
+    if (!open) return;
+    const before = document.activeElement as HTMLElement | null;
+    panel.current?.focus({ preventScroll: true });
+    const onTab = (e: KeyboardEvent) => {
+      const box = panel.current;
+      if (e.key !== "Tab" || !box) return;
+      const items = Array.from(box.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => el.offsetParent !== null);
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const at = document.activeElement;
+      if (!box.contains(at) || (e.shiftKey ? at === first || at === box : at === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener("keydown", onTab);
+    return () => {
+      window.removeEventListener("keydown", onTab);
+      if (before?.isConnected) before.focus({ preventScroll: true });
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -31,7 +60,9 @@ export function ModalSheet({ open, title, onClose, children }: Props) {
       }}
     >
       <div
-        className="w-full sm:max-w-md bg-[var(--surface)] border-t sm:border border-[var(--line-strong)] rounded-t-3xl sm:rounded-2xl p-5 max-h-[86dvh] overflow-y-auto"
+        ref={panel}
+        tabIndex={-1}
+        className="outline-none w-full sm:max-w-md bg-[var(--surface)] border-t sm:border border-[var(--line-strong)] rounded-t-3xl sm:rounded-2xl p-5 max-h-[86dvh] overflow-y-auto"
         style={{ paddingBottom: "calc(1.25rem + env(safe-area-inset-bottom))" }}
       >
         <div className="flex items-center justify-between gap-3 mb-4">

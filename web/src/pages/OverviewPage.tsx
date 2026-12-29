@@ -14,6 +14,7 @@ import { PricePlanChart } from "../components/PricePlanChart";
 import { TeslaControlCenter, type ControlCmdStatus, type ControlRunOptions } from "../components/TeslaControlCenter";
 import { TeslaHeroStage } from "../components/TeslaHeroStage";
 import { fmtDayTime, fmtKm, fmtKw, fmtKwh, fmtMoney, fmtPrice, fmtTime } from "../lib/format";
+import { planHidden } from "../lib/plan";
 
 interface Props {
   state: DashboardState;
@@ -189,7 +190,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
     setChargeMessage(null);
     const target = Math.round(view.effective_target_soc);
     if (button === "now" && (statusCode === "target_reached" || (v.soc != null && Math.round(v.soc) >= target))) {
-      setChargeMessage({ car: v.id, text: `Bilen er allerede på ${target} %. Hæv målet i Ladeplan for at lade mere`, error: false });
+      setChargeMessage({ car: v.id, text: `Målet på ${target} % er allerede nået. Hæv målet i Ladeplan for at lade mere`, error: false });
       return;
     }
     const normal = priceLimitOn(v) ? "price_cap" : "smart";
@@ -332,11 +333,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
   }
   const teslaStatusLine = subtitleParts.join(" · ");
 
-  const planHidden =
-    view.status?.button === "stop" ||
-    view.status?.button === "manual" ||
-    statusCode === "disabled" ||
-    statusCode.startsWith("guest_");
+  const hidePlan = planHidden(view, Boolean(activeGuest));
   // Klokkeslæt hvis det er inden for et døgn, ellers med ugedag
   const deadlineText = !view.deadline
     ? v.ready_by
@@ -384,7 +381,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
               onClick={() => {
                 if (state.vehicles.length > 1) setVehicleMenuOpen((o) => !o);
               }}
-              className={`inline-flex items-center gap-1.5 text-left ${
+              className={`inline-flex max-w-full min-w-0 items-center gap-1.5 text-left ${
                 state.vehicles.length > 1 ? "ev-press cursor-pointer" : "cursor-default"
               }`}
             >
@@ -449,7 +446,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
                   <span className="w-[2px] h-[6px] rounded-r-[1.5px] bg-zinc-500/75 ml-[1px]" />
                 </span>
                 <span className="text-[15px] font-bold tabular text-zinc-300 group-hover:text-white transition-colors">
-                  {showBatteryKm && v.range_km != null ? `${Math.round(v.range_km)} km` : `${socPct}%`}
+                  {showBatteryKm && v.range_km != null ? `${Math.round(v.range_km)} km` : v.soc == null ? "Ukendt" : `${socPct}%`}
                 </span>
               </button>
 
@@ -629,7 +626,7 @@ export function OverviewPage({ state, selectedVehicleId, onSelectVehicle, onToas
 
       {/* Interaktiv Elpris- & Ladeplangraf */}
       <PricePlanChart
-        points={planHidden ? chart.map((p) => ({ ...p, is_planned: false })) : chart}
+        points={hidePlan ? chart.map((p) => ({ ...p, is_planned: false })) : chart}
         currency={state.currency}
       />
 

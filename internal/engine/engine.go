@@ -18,7 +18,7 @@ import (
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
 
-const AppVersion = "2.0.0-beta.25"
+const AppVersion = "2.0.0-beta.26"
 
 // Engine orkestrerer isolerede enheds-actors (Zaptec, OCPP, go-e, Tesla Owner, Home Assistant),
 // prisopdatering (Strømligning + EDS), sikker ladeplanlægning, session/kørebogs-tracking,
@@ -48,6 +48,9 @@ type Engine struct {
 	subscribers map[chan []byte]struct{}
 	subMu       sync.Mutex
 	tickCh      chan struct{}
+	learnedAt   map[string]time.Time // Seneste svar fra hver ladeboks, der er lært af
+	choices     atomic.Int64         // Tæller brugerens valg, så en runde kan se, om der er valgt noget nyt undervejs
+	choosing    atomic.Int32         // Valg, der er ved at blive gemt lige nu
 
 	clock      func() time.Time
 	notifyHook func(title, text string) // Bruges af prøver i stedet for telefonen
@@ -63,9 +66,17 @@ type Engine struct {
 	lastStatus   map[string]string
 	wasDryRun    bool
 
-	memMu sync.Mutex
-	saved map[string]savedValue
-	socAt map[string]time.Time
+	memMu       sync.Mutex
+	controlSave sync.Mutex // Så en ældre udgave af styringens hukommelse ikke gemmes oven i en nyere
+	saved       map[string]savedValue
+	socAt       map[string]time.Time
+	ownPlug     map[string]ownPlug
+}
+
+// ownPlug er det, bilen selv sidst sagde om sit kabel. Vehicle.Plugged følger også ladeboksen og kan være gæstens kabel.
+type ownPlug struct {
+	in bool
+	at time.Time
 }
 
 type savedValue struct {
@@ -101,6 +112,7 @@ func New(db *store.DB, ocpp *drivers.OCPPServer, ocppPort int, mirror *drivers.V
 		lastShadow:  make(map[string]string),
 		subscribers: make(map[chan []byte]struct{}),
 		tickCh:      make(chan struct{}, 1),
+		learnedAt:   map[string]time.Time{},
 
 		clock:        time.Now,
 		plans:        make(map[string]*core.PlanMemory),
@@ -108,6 +120,7 @@ func New(db *store.DB, ocpp *drivers.OCPPServer, ocppPort int, mirror *drivers.V
 		lastRejected: make(map[string]string),
 		saved:        make(map[string]savedValue),
 		socAt:        make(map[string]time.Time),
+		ownPlug:      make(map[string]ownPlug),
 		wokenFor:     make(map[string]time.Time),
 		lastSoc:      make(map[string]float64),
 		lastStatus:   make(map[string]string),
@@ -172,6 +185,26 @@ func tickInterval(st domain.DashboardState, now time.Time) time.Duration {
 	return idleTickInterval
 }
 
+// BeginChoice kaldes, før et valg fra brugeren læses og gemmes, og svaret kaldes, når det er gemt.
+// Imens sendes der ikke noget til ladeboksen, og en runde, der begyndte på det gamle valg, sender heller ikke noget.
+func (e *Engine) BeginChoice() (done func()) {
+	e.choosing.Add(1)
+	e.choices.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			e.choices.Add(1)
+			e.choosing.Add(-1)
+			e.TriggerTick()
+		})
+	}
+}
+
+// choiceSince er sand, når brugeren har valgt noget nyt, siden runden begyndte, eller er ved det.
+func (e *Engine) choiceSince(round int64) bool {
+	return e.choosing.Load() > 0 || e.choices.Load() != round
+}
+
 func (e *Engine) TriggerTick() {
 	select {
 	case e.tickCh <- struct{}{}:
@@ -218,6 +251,10 @@ func (e *Engine) TestHA(ctx context.Context, url, token string) error {
 			url = savedURL
 		}
 		if token == "" {
+			// Den gemte nøgle må kun sendes til den adresse, den hører til
+			if strings.TrimRight(strings.TrimSpace(url), "/") != strings.TrimRight(strings.TrimSpace(savedURL), "/") {
+				return fmt.Errorf("skriv også nøglen, når adressen er en ny")
+			}
 			token = savedTok
 		}
 	}
@@ -247,7 +284,7 @@ func (e *Engine) RunSelftest(ctx context.Context) map[string]any {
 	items = append(items, map[string]any{
 		"name":   "Elpriser",
 		"ok":     st.PriceNow != nil,
-		"detail": fmt.Sprintf("Kilde: %s · %d intervaller i cache", st.PriceSource, len(e.priceSlots)),
+		"detail": fmt.Sprintf("Kilde: %s · %d kvarterer hentet", st.PriceSource, len(e.priceSlots)),
 	})
 	haOK := e.ha.Load() != nil && e.ha.Load().Connected(ctx)
 	items = append(items, map[string]any{
@@ -259,18 +296,18 @@ func (e *Engine) RunSelftest(ctx context.Context) map[string]any {
 		items = append(items, map[string]any{
 			"name":   "Ladeboks: " + cv.Charger.Name,
 			"ok":     cv.Telemetry.Online,
-			"detail": fmt.Sprintf("%s · tilstand=%s · %.1f kW", strings.ToUpper(cv.Charger.Driver), cv.Telemetry.State, cv.Telemetry.PowerW/1000),
+			"detail": strings.ReplaceAll(fmt.Sprintf("%s · %.1f kW", Word(string(cv.Telemetry.State)), cv.Telemetry.PowerW/1000), ".", ","),
 		})
 	}
 	for _, vv := range st.Vehicles {
 		socStr := "ukendt"
 		if vv.Vehicle.Soc != nil {
-			socStr = fmt.Sprintf("%.0f%%", *vv.Vehicle.Soc)
+			socStr = fmt.Sprintf("%.0f %%", *vv.Vehicle.Soc)
 		}
 		items = append(items, map[string]any{
 			"name":   "Bil: " + vv.Vehicle.Name,
 			"ok":     vv.Vehicle.Soc != nil,
-			"detail": fmt.Sprintf("SoC %s · %s · tilstand=%s", socStr, vv.Status.Text, vv.Vehicle.ChargeMode),
+			"detail": fmt.Sprintf("Batteri %s · %s · %s", socStr, vv.Status.Text, Word(string(vv.Vehicle.ChargeMode))),
 		})
 	}
 	allOK := true
@@ -429,6 +466,7 @@ func (e *Engine) teslaFor(v domain.Vehicle) *drivers.TeslaOwnerClient {
 func (e *Engine) Tick(ctx context.Context) {
 	now := e.clock().UTC()
 	nowLocal := now.In(e.loc)
+	round := e.choices.Load() // Skal læses før bilernes valg
 	settings, _ := e.db.GetSettings()
 
 	// Dry-Run er slået TIL som standard i v2 indtil brugeren eksplicit aktiverer live styring!
@@ -442,6 +480,7 @@ func (e *Engine) Tick(ctx context.Context) {
 	vehicles, _ := e.db.ListVehicles()
 	chargers, _ := e.db.ListChargers()
 	linkSingle(chargers, vehicles)
+	e.tellMorning(settings["notify_targets"], vehicles, now)
 	if e.wasDryRun && !dryRun {
 		e.leaveDryRun()
 	}
@@ -513,7 +552,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		for i := range vehicles {
 			if vehicles[i].ID == ch.ActiveVehicleID {
 				e.setPlanMemory(vehicles[i].ID, nil, now)
-				e.endOneTime(&vehicles[i], true, now)
+				e.endOneTime(&vehicles[i], true, e.controllerFor(ch.ID).KeepsChoice(vehicles[i].ChargeMode), now)
 			}
 		}
 	}
@@ -565,7 +604,7 @@ func (e *Engine) Tick(ctx context.Context) {
 			_ = e.db.UpdateVehicleLive(*v)
 		}
 		if tel := vehTelems[v.ID]; tel != nil {
-			e.sessions.ObserveVehicle(e.db, now, *v, *tel, dryRun)
+			e.observeTrip(now, *v, *tel, dryRun)
 		}
 	}
 
@@ -679,7 +718,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				reached = ctrl.CarDone(e.controlInput(now, *linkedCh, *linkedTel, zaptecSIDs[linkedCh.ID], v, tel, g))
 			}
 			if connected && reached && socOK && v.ChargeMode == domain.ModeNow && linkedTel.Online && linkedTel.State != domain.ChargerCharging && !dryRun {
-				e.endOneTime(&v, false, now)
+				e.endOneTime(&v, false, false, now)
 				vehByID[v.ID] = v
 			}
 		}
@@ -845,13 +884,19 @@ func (e *Engine) Tick(ctx context.Context) {
 					in.NextStart = plan.Blocks[0].Start
 				}
 				mem := e.planMemory(v.ID)
+				if mem != nil && mem.Running {
+					in.PlanRun = mem.RunStart
+				}
 				in.TargetReached = in.Soc >= g.Target-0.5 || (mem != nil && mem.Done)
 				if tel.State == domain.ChargerCharging && e.socStale(v, ctrl) {
 					in.TargetReached = false // Procenten er fra før kablet blev sat i. Stop ikke bilen på et gammelt tal.
 				}
 				reached = in.TargetReached
-				if finished != nil {
-					e.notifyFinished(settings["notify_targets"], *finished, in.TargetReached, tel.State)
+				if !dryRun && !reached && !in.SocUnknown {
+					e.learnRate(ch, tel, v, vehTelems[v.ID])
+				}
+				if finished != nil && (!in.TargetReached || ctrl.TellDone(g.Target)) {
+					e.notifyFinished(settings["notify_targets"], *finished, in.TargetReached, in.TargetSoc, tel.State, now)
 				}
 				if ch.Enabled {
 					out = ctrl.Decide(in)
@@ -872,7 +917,7 @@ func (e *Engine) Tick(ctx context.Context) {
 			ctrl := e.controllerFor(ch.ID)
 			if dryRun {
 				govDec := e.governor.Allow(ch.ID, out.Action, out.Priority)
-				shadowAction = fmt.Sprintf("Ville sende %s (%s)", out.Action, govDec.Reason)
+				shadowAction = fmt.Sprintf("Ville sende %s (%s)", Word(string(out.Action)), govDec.Reason)
 				ctrl.Commit(out, core.CommandSent, now)
 				e.mu.Lock()
 				if e.lastShadow[ch.ID] != shadowAction {
@@ -885,7 +930,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				if v, ok := vehByID[ch.ActiveVehicleID]; ok && !isGuestCharger {
 					car = &v
 				}
-				e.runCommand(ctx, now, ch, car, ctrl, out, cmdDetail)
+				e.runCommand(ctx, now, round, ch, car, ctrl, out, cmdDetail)
 			}
 		}
 		if !dryRun {
@@ -1022,6 +1067,7 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 				// Sover bilen, er dens kabelmelding gammel. Så gælder det, ladeboksen sidst sagde.
 				if res.Awake && res.Plugged != nil {
 					v.Plugged = *res.Plugged
+					e.noteOwnPlug(v.ID, *res.Plugged, res.ReadAt)
 				}
 				if res.Awake && res.Charging != nil {
 					v.Charging = *res.Charging
@@ -1122,6 +1168,9 @@ func (e *Engine) pollVehicle(ctx context.Context, v *domain.Vehicle, mirrorSnap 
 			}
 			if plg != nil {
 				v.Plugged = *plg
+				if tel.Awake { // Sover bilen, er det en gammel melding
+					e.noteOwnPlug(v.ID, *plg, now)
+				}
 			}
 			if chg != nil {
 				v.Charging = *chg
@@ -1253,7 +1302,11 @@ func (e *Engine) executeChargerCommand(ctx context.Context, ch domain.Charger, a
 		case domain.ActionStart:
 			return e.ocpp.SendCommand(ctx, ch.ID, "RemoteStartTransaction", map[string]any{"connectorId": 1, "idTag": "EVLEDGER"})
 		case domain.ActionStop:
-			return e.ocpp.SendCommand(ctx, ch.ID, "RemoteStopTransaction", map[string]any{"transactionId": 1})
+			tx := e.ocpp.Transaction(ch.ID)
+			if tx == 0 {
+				return fmt.Errorf("ladeboksen har ikke meldt en ladning, der kan stoppes")
+			}
+			return e.ocpp.SendCommand(ctx, ch.ID, "RemoteStopTransaction", map[string]any{"transactionId": tx})
 		case domain.ActionRestart:
 			return e.ocpp.SendCommand(ctx, ch.ID, "Reset", map[string]any{"type": "Soft"})
 		}
@@ -1277,7 +1330,7 @@ func (e *Engine) executeChargerCommand(ctx context.Context, ch domain.Charger, a
 // SendVehicleCommand udfører en bruger-initieret bilkommando (direkte via signeret Tesla Fleet API, med HA som fallback).
 func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command string, params map[string]any, actor string) (string, error) {
 	if e.State().DryRun {
-		e.db.AppendEvent("dry_run", "info", vehicleID, fmt.Sprintf("Bilkommando '%s' (af %s) simuleret", command, actor), "dry_run", "ikke sendt")
+		e.db.AppendEvent("dry_run", "info", vehicleID, fmt.Sprintf("%s, bedt om af %s", Word(command), actor), "prøvekørsel", "ikke sendt")
 		return fmt.Sprintf("Prøvekørsel: '%s' blev logget men ikke sendt.", command), nil
 	}
 	vehicles, err := e.db.ListVehicles()
@@ -1308,8 +1361,9 @@ func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command stri
 		homeCharger = e.pluggedCharger(vehicleID)
 	}
 	if homeCharger != "" {
+		defer e.BeginChoice()() // Så planen ikke sender noget oveni imens
 		if dec := e.governor.Allow(homeCharger, chargeAction, true); !dec.Allowed {
-			e.db.AppendEvent("governor", "warn", homeCharger, fmt.Sprintf("Kommando '%s' holdt tilbage", command), dec.Reason, "afvist")
+			e.db.AppendEvent("governor", "warn", homeCharger, "Holdt tilbage: "+Word(command), dec.Reason, "afvist")
 			return "", fmt.Errorf("vent lidt: %s", dec.Reason)
 		}
 	}
@@ -1332,7 +1386,7 @@ func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command stri
 		}
 	}
 	if cmdErr != nil {
-		e.db.AppendEvent("vehicle", "error", vehicleID, fmt.Sprintf("Kommando '%s' via %s fejlede", command, via), actor, cmdErr.Error())
+		e.db.AppendEvent("vehicle", "error", vehicleID, fmt.Sprintf("%s: %s lykkedes ikke (via %s)", veh.Name, Word(command), via), actor, cmdErr.Error())
 		return "", cmdErr
 	}
 
@@ -1342,7 +1396,7 @@ func (e *Engine) SendVehicleCommand(ctx context.Context, vehicleID, command stri
 	if tc != nil && tc.Configured() {
 		tc.PollFast(5 * time.Minute)
 	}
-	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("Kommando '%s' sendt til %s via %s af %s", command, veh.Name, via, actor), "bruger", "ok")
+	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("%s: %s, sendt af %s (via %s)", veh.Name, Word(command), actor, via), "bruger", "ok")
 	e.TriggerTick()
 	go func() {
 		time.Sleep(3 * time.Second)
@@ -1589,7 +1643,7 @@ func (e *Engine) SyncVehicle(ctx context.Context, vehicleID string, wake bool, a
 	if tc != nil && tc.Configured() {
 		tc.PollFast(3 * time.Minute)
 	}
-	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("Sync anmodet for %s af %s (wake=%v)", veh.Name, actor, wake), "bruger", "ok")
+	e.db.AppendEvent("vehicle", "info", vehicleID, fmt.Sprintf("%s: nye tal hentet af %s", veh.Name, actor), "bruger", "ok")
 	e.TriggerTick()
 	if wake {
 		go func() {
@@ -1606,7 +1660,7 @@ func (e *Engine) SyncVehicle(ctx context.Context, vehicleID string, wake bool, a
 // SendZaptecCommand sender en eksplicit bruger-kommando til en Zaptec-ladeboks gennem CommandGovernor.
 func (e *Engine) SendZaptecCommand(ctx context.Context, chargerID, command string, val any, actor string) (string, error) {
 	if e.State().DryRun {
-		e.db.AppendEvent("dry_run", "info", chargerID, fmt.Sprintf("Zaptec '%s' (af %s) simuleret", command, actor), "dry_run", "ikke sendt")
+		e.db.AppendEvent("dry_run", "info", chargerID, fmt.Sprintf("Ladeboksen: %s, bedt om af %s", Word(command), actor), "prøvekørsel", "ikke sendt")
 		return fmt.Sprintf("Prøvekørsel: Zaptec '%s' blev ikke sendt.", command), nil
 	}
 	chargers, err := e.db.ListChargers()
@@ -1644,7 +1698,7 @@ func (e *Engine) SendZaptecCommand(ctx context.Context, chargerID, command strin
 
 	dec := e.governor.Allow(ch.ID, action, true)
 	if !dec.Allowed {
-		e.db.AppendEvent("governor", "warn", ch.ID, fmt.Sprintf("Bruger-kommando '%s' afvist af governor", command), dec.Reason, "afvist")
+		e.db.AppendEvent("governor", "warn", ch.ID, "Ladeboksen skal have lidt ro. Ikke sendt: "+Word(command), dec.Reason, "afvist")
 		return "", fmt.Errorf("afvist af sikkerhedsvagt: %s", dec.Reason)
 	}
 
@@ -1690,13 +1744,13 @@ func (e *Engine) SendZaptecCommand(ctx context.Context, chargerID, command strin
 	}
 	e.governor.Record(ch.ID, action, cmdErr == nil)
 	if cmdErr != nil {
-		e.db.AppendEvent("charge", "error", ch.ID, fmt.Sprintf("Zaptec '%s' fejlede", command), actor, cmdErr.Error())
+		e.db.AppendEvent("charge", "error", ch.ID, "Ladeboksen: "+Word(command)+" lykkedes ikke", actor, cmdErr.Error())
 		return "", cmdErr
 	}
 	if action == domain.ActionStart || action == domain.ActionStop {
 		e.markUser(ch.ID, action)
 	}
-	e.db.AppendEvent("charge", "info", ch.ID, fmt.Sprintf("Zaptec '%s' sendt af %s", command, actor), "bruger", "ok")
+	e.db.AppendEvent("charge", "info", ch.ID, fmt.Sprintf("Ladeboksen: %s, sendt af %s", Word(command), actor), "bruger", "ok")
 	e.TriggerTick()
 	return msg, nil
 }

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MRDonnii/evledger-v2/internal/core"
 	"github.com/MRDonnii/evledger-v2/internal/domain"
 	"github.com/MRDonnii/evledger-v2/internal/store"
 )
@@ -25,6 +24,8 @@ type activeCharge struct {
 	StartedAt  time.Time `json:"started_at"`
 	LastEnergy float64   `json:"last_energy"` // Målerens seneste tal
 	HasMeter   bool      `json:"has_meter"`   // Ladeboksen har en måler, der tæller
+	GuessKwh   float64   `json:"guess_kwh"`   // Regnet ud fra effekten, før måleren talte. Målerens første tal dækker det
+	GuessCost  float64   `json:"guess_cost"`
 	Kwh        float64   `json:"kwh"`
 	Cost       float64   `json:"cost"`
 	Currency   string    `json:"currency"`
@@ -42,9 +43,13 @@ const maxChargeKw = 45.0
 func (c *activeCharge) add(now time.Time, tel domain.ChargerTelemetry, priceNow *float64) {
 	dt := now.Sub(c.LastSeen).Hours()
 	c.LastSeen = now
-	delta := 0.0
+	delta, guessed := 0.0, false
 	switch {
 	case tel.EnergyKwh > c.LastEnergy:
+		if !c.HasMeter {
+			c.Kwh, c.Cost = c.Kwh-c.GuessKwh, c.Cost-c.GuessCost
+			c.GuessKwh, c.GuessCost = 0, 0
+		}
 		c.HasMeter = true
 		if d := tel.EnergyKwh - c.LastEnergy; d <= maxChargeKw*math.Max(dt, 0.02)+1 || d < 120 && dt > 0.2 {
 			delta = d
@@ -55,32 +60,21 @@ func (c *activeCharge) add(now time.Time, tel domain.ChargerTelemetry, priceNow 
 			delta = tel.EnergyKwh
 		}
 	case !c.HasMeter && tel.EnergyKwh == 0 && tel.PowerW >= 100 && dt > 0 && dt < 0.2:
-		delta = tel.PowerW / 1000 * dt
+		delta, guessed = tel.PowerW/1000*dt, true
 	}
 	c.LastEnergy = tel.EnergyKwh
 	if delta > 0 {
 		c.Kwh += delta
+		cost := 0.0
 		if priceNow != nil {
-			c.Cost += delta * *priceNow
+			cost = delta * *priceNow
+		}
+		c.Cost += cost
+		if guessed {
+			c.GuessKwh += delta
+			c.GuessCost += cost
 		}
 	}
-}
-
-type activeTrip struct {
-	ID         string
-	VehicleID  string
-	VehicleNm  string
-	StartedAt  time.Time
-	StartOdo   float64
-	LastOdo    float64
-	StartSoc   *float64
-	EndSoc     *float64
-	OutTemp    *float64
-	StartLat   *float64
-	StartLon   *float64
-	LastLat    *float64
-	LastLon    *float64
-	LastMoving time.Time
 }
 
 // SessionTracker sporer løbende opladninger (med kvarters-pris og start/slut SoC)
@@ -91,6 +85,8 @@ type SessionTracker struct {
 	idle    map[string]float64 // Målerens tal, sidst boksen stod stille. Så tæller det første halve minut også med.
 	trips   map[string]*activeTrip
 	routes  map[string]*liveRoute
+	parked  map[string]parkedCar
+	loaded  map[string]bool // Biler, hvis tur er hentet efter en genstart
 }
 
 const (
@@ -99,7 +95,7 @@ const (
 	liveRouteEndAfter  = 2 * time.Minute // Samme grænse som når turen gemmes
 )
 
-// liveRoute er GPS-sporet for den igangværende tur. Ligger kun i hukommelsen.
+// liveRoute er GPS-sporet for den igangværende tur.
 type liveRoute struct {
 	points     [][]float64
 	lastMoving time.Time
@@ -111,6 +107,8 @@ func NewSessionTracker() *SessionTracker {
 		idle:    map[string]float64{},
 		trips:   map[string]*activeTrip{},
 		routes:  map[string]*liveRoute{},
+		parked:  map[string]parkedCar{},
+		loaded:  map[string]bool{},
 	}
 }
 
@@ -144,22 +142,6 @@ func (st *SessionTracker) ObserveCharger(
 	cur := st.charges[ch.ID]
 	isCharging := tel.State == domain.ChargerCharging && tel.PowerW >= 100.0
 	isDisconnected := tel.State == domain.ChargerDisconnected
-
-	// Lær kun reel ladeeffekt for kendte biler (aldrig gæstebiler)
-	if !isGuest && isCharging && veh != nil && veh.Soc != nil && tel.PowerW >= 2000.0 {
-		kw := tel.PowerW / 1000.0
-		nomKw := core.NominalPowerKw(ch.MaxCurrentA, ch.Phases)
-		band := core.RateBandIndex(*veh.Soc)
-		if learned, err := db.GetLearnedRates(veh.ID); err == nil {
-			var existing *domain.RateBand
-			if rb, ok := learned[band]; ok {
-				existing = &rb
-			}
-			if updated, ok := core.LearnRate(existing, *veh.Soc, kw, nomKw, false, true); ok && updated != nil {
-				_ = db.SaveLearnedRate(veh.ID, *updated)
-			}
-		}
-	}
 
 	// Skiftede til/fra gæsteladning på samme boks -> afslut evt. gammel session rent først
 	if cur != nil && ((cur.VehicleID == "") != isGuest) {
@@ -349,98 +331,9 @@ func (st *SessionTracker) finalizeChargeLocked(db *store.DB, cur *activeCharge, 
 	sess := cur.toDomain(ended)
 	_ = db.SaveSession(sess)
 	db.AppendEvent("charge", "info", cur.ChargerID,
-		fmt.Sprintf("Ladning afsluttet: %s · %.2f kWh · %.2f %s", cur.VehicleNm, sess.Kwh, sess.Cost, sess.Currency),
-		"session_complete", "gemt")
+		fmt.Sprintf("Ladning afsluttet: %s · %s kWh · %s %s", cur.VehicleNm, dk(sess.Kwh, 2), dk(sess.Cost, 2), currencyWord(sess.Currency)),
+		"", "gemt")
 	return &sess
-}
-
-// ObserveVehicle registrerer automatisk køreture når bilen skifter fra kørsel (D/R/N) til parkeret.
-func (st *SessionTracker) ObserveVehicle(db *store.DB, now time.Time, v domain.Vehicle, tel domain.VehicleTelemetry, dryRun bool) {
-	if dryRun || tel.OdometerKm == nil || *tel.OdometerKm <= 0 {
-		return
-	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	sh := strings.ToUpper(strings.TrimSpace(tel.ShiftState))
-	driving := tel.Awake && (sh == "D" || sh == "R" || sh == "N")
-	cur := st.trips[v.ID]
-
-	if driving {
-		if cur == nil {
-			cur = &activeTrip{
-				ID:         newShortID("trip"),
-				VehicleID:  v.ID,
-				VehicleNm:  v.Name,
-				StartedAt:  now,
-				StartOdo:   *tel.OdometerKm,
-				LastOdo:    *tel.OdometerKm,
-				StartSoc:   v.Soc,
-				EndSoc:     v.Soc,
-				OutTemp:    tel.OutsideTempC,
-				StartLat:   tel.Latitude,
-				StartLon:   tel.Longitude,
-				LastLat:    tel.Latitude,
-				LastLon:    tel.Longitude,
-				LastMoving: now,
-			}
-			st.trips[v.ID] = cur
-		} else {
-			if *tel.OdometerKm > cur.LastOdo {
-				cur.LastOdo = *tel.OdometerKm
-			}
-			if v.Soc != nil {
-				s := *v.Soc
-				cur.EndSoc = &s
-			}
-			if tel.Latitude != nil && tel.Longitude != nil {
-				cur.LastLat = tel.Latitude
-				cur.LastLon = tel.Longitude
-			}
-			cur.LastMoving = now
-		}
-		return
-	}
-
-	if cur != nil {
-		if *tel.OdometerKm > cur.LastOdo {
-			cur.LastOdo = *tel.OdometerKm
-		}
-		if v.Soc != nil {
-			s := *v.Soc
-			cur.EndSoc = &s
-		}
-		if tel.Latitude != nil && tel.Longitude != nil {
-			cur.LastLat = tel.Latitude
-			cur.LastLon = tel.Longitude
-		}
-		if now.Sub(cur.LastMoving) >= 2*time.Minute {
-			dist := math.Round((cur.LastOdo-cur.StartOdo)*10) / 10
-			if dist >= 0.3 {
-				sOdo := cur.StartOdo
-				eOdo := cur.LastOdo
-				_ = db.SaveTrip(domain.Trip{
-					ID:              cur.ID,
-					VehicleID:       cur.VehicleID,
-					VehicleName:     cur.VehicleNm,
-					StartedAt:       cur.StartedAt.UTC().Format(time.RFC3339),
-					EndedAt:         now.UTC().Format(time.RFC3339),
-					DistanceKm:      dist,
-					StartOdometerKm: &sOdo,
-					EndOdometerKm:   &eOdo,
-					StartSoc:        cur.StartSoc,
-					EndSoc:          cur.EndSoc,
-					OutsideTempC:    cur.OutTemp,
-					StartLat:        cur.StartLat,
-					StartLon:        cur.StartLon,
-					EndLat:          cur.LastLat,
-					EndLon:          cur.LastLon,
-					Route:           st.routeCopy(v.ID),
-				})
-			}
-			delete(st.trips, v.ID)
-		}
-	}
 }
 
 // ObserveRoute samler [lat, lon]-punkter mens bilen kører og rydder sporet, når turen er slut.

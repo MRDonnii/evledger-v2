@@ -995,6 +995,31 @@ type LedgerStatBucket struct {
 	CostTotal      float64 `json:"cost_total"`
 }
 
+// DailySocUse er de procent, bilen plejer at bruge på en dag med kørsel (den midterste dag de seneste fire uger).
+// Der skal være mindst fem dage at regne på, ellers er svaret 0.
+func (d *DB) DailySocUse(vehicleID string, now time.Time) float64 {
+	rows, err := d.sql.Query(`SELECT substr(started_at,1,10), SUM(start_soc-end_soc) FROM trips
+		WHERE vehicle_id=? AND started_at>=? AND start_soc>end_soc AND end_soc>0 GROUP BY 1`,
+		vehicleID, now.UTC().AddDate(0, 0, -28).Format(time.RFC3339))
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	var days []float64
+	for rows.Next() {
+		var day string
+		var used float64
+		if rows.Scan(&day, &used) == nil {
+			days = append(days, used)
+		}
+	}
+	if len(days) < 5 {
+		return 0
+	}
+	sort.Float64s(days)
+	return days[len(days)/2]
+}
+
 // LedgerStats beregner samlede og per-bil nøgletal for i dag, denne måned, i år og total.
 func (d *DB) LedgerStats(nowLocal time.Time) (LedgerStatBucket, map[string]LedgerStatBucket) {
 	today := nowLocal.Format("2006-01-02")

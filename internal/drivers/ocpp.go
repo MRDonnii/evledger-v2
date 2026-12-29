@@ -17,36 +17,34 @@ import (
 
 type ocppConn struct {
 	cpID        string
-	protocol    string // "ocpp1.6" | "ocpp2.0.1"
+	protocol    string
 	ws          *websocket.Conn
 	writeMu     sync.Mutex
 	telemetry   domain.ChargerTelemetry
 	txID        int
 	connectedAt time.Time
+	waiting     map[string]chan string // Vores egne kommandoer, der venter på svar
 }
 
-// OCPPServer er v2's indbyggede OCPP 1.6J + 2.0.1 WebSocket-server i sin egen goroutine-pulje.
+// OCPPServer er v2's indbyggede OCPP 1.6J WebSocket-server i sin egen goroutine-pulje.
 type OCPPServer struct {
-	addr      string
-	whitelist map[string]bool // tom = tillad alle lokale ladebokse
-	mu        sync.RWMutex
-	conns     map[string]*ocppConn
-	onEvent   func(cat, sev, cpID, msg string)
-	srv       *http.Server
+	addr    string
+	known   func(cpID string) bool // Kun ladebokse, der er oprettet, må forbinde
+	refused map[string]bool
+	mu      sync.RWMutex
+	conns   map[string]*ocppConn
+	onEvent func(cat, sev, cpID, msg string)
+	srv     *http.Server
 }
 
-func NewOCPPServer(addr string, whitelist []string, onEvent func(cat, sev, cpID, msg string)) *OCPPServer {
-	wl := make(map[string]bool, len(whitelist))
-	for _, id := range whitelist {
-		if s := strings.TrimSpace(id); s != "" {
-			wl[s] = true
-		}
-	}
+// NewOCPPServer tager kun imod de ladebokse, known siger ja til. Alle andre på netværket bliver afvist.
+func NewOCPPServer(addr string, known func(cpID string) bool, onEvent func(cat, sev, cpID, msg string)) *OCPPServer {
 	return &OCPPServer{
-		addr:      addr,
-		whitelist: wl,
-		conns:     make(map[string]*ocppConn),
-		onEvent:   onEvent,
+		addr:    addr,
+		known:   known,
+		refused: make(map[string]bool),
+		conns:   make(map[string]*ocppConn),
+		onEvent: onEvent,
 	}
 }
 
@@ -104,10 +102,57 @@ func (s *OCPPServer) SendCommand(ctx context.Context, cpID, action string, paylo
 		return err
 	}
 	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	wCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	wCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return c.ws.Write(wCtx, websocket.MessageText, frame)
+	answer := make(chan string, 1)
+	s.mu.Lock()
+	c.waiting[msgID] = answer
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(c.waiting, msgID)
+		s.mu.Unlock()
+	}()
+	err = c.ws.Write(wCtx, websocket.MessageText, frame)
+	c.writeMu.Unlock()
+	if err != nil {
+		return err
+	}
+	select {
+	case status := <-answer:
+		if status != "Accepted" && status != "Scheduled" {
+			return fmt.Errorf("ladeboksen sagde nej (%s)", status)
+		}
+		return nil
+	case <-wCtx.Done():
+		return fmt.Errorf("ladeboksen svarede ikke")
+	}
+}
+
+// Transaction er nummeret på den ladning, der er i gang. Det skal med, når den skal stoppes.
+func (s *OCPPServer) Transaction(cpID string) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if c := s.conns[cpID]; c != nil {
+		return c.txID
+	}
+	return 0
+}
+
+// refuse skriver kun én linje i loggen pr. ukendt ladeboks, så ingen kan fylde den.
+func (s *OCPPServer) refuse(cpID string) {
+	if len(cpID) > 40 {
+		return
+	}
+	s.mu.Lock()
+	seen := s.refused[cpID] || len(s.refused) >= 20
+	if !seen {
+		s.refused[cpID] = true
+	}
+	s.mu.Unlock()
+	if !seen {
+		s.log("warn", cpID, "En ukendt ladeboks prøvede at forbinde. Er den din, så opret den under Ladere med samme id.")
+	}
 }
 
 func (s *OCPPServer) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -116,13 +161,14 @@ func (s *OCPPServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mangler chargepoint id", http.StatusBadRequest)
 		return
 	}
-	if len(s.whitelist) > 0 && !s.whitelist[cpID] {
+	if s.known != nil && !s.known(cpID) {
+		s.refuse(cpID)
 		http.Error(w, "ukendt ladeboks", http.StatusForbidden)
 		return
 	}
 
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		Subprotocols:       []string{"ocpp2.0.1", "ocpp1.6"},
+		Subprotocols:       []string{"ocpp1.6"}, // Kommandoerne findes kun i den udgave
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
@@ -140,6 +186,7 @@ func (s *OCPPServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		protocol:    proto,
 		ws:          ws,
 		connectedAt: time.Now().UTC(),
+		waiting:     make(map[string]chan string),
 		telemetry: domain.ChargerTelemetry{
 			ChargerID:    cpID,
 			State:        domain.ChargerReady,
@@ -179,11 +226,33 @@ func (s *OCPPServer) handleFrame(ctx context.Context, c *ocppConn, raw []byte) {
 		return
 	}
 	var msgType int
-	if json.Unmarshal(frame[0], &msgType) != nil || msgType != 2 || len(frame) < 4 {
+	var msgID, action string
+	if json.Unmarshal(frame[0], &msgType) != nil {
 		return
 	}
-	var msgID, action string
 	_ = json.Unmarshal(frame[1], &msgID)
+	if msgType == 3 || msgType == 4 { // Svar på en af vores egne kommandoer
+		status := "fejl"
+		if msgType == 3 {
+			var res struct {
+				Status string `json:"status"`
+			}
+			_ = json.Unmarshal(frame[2], &res)
+			status = res.Status
+		}
+		s.mu.Lock()
+		if ch := c.waiting[msgID]; ch != nil {
+			select {
+			case ch <- status:
+			default:
+			}
+		}
+		s.mu.Unlock()
+		return
+	}
+	if msgType != 2 || len(frame) < 4 {
+		return
+	}
 	_ = json.Unmarshal(frame[2], &action)
 	var payload map[string]any
 	_ = json.Unmarshal(frame[3], &payload)
@@ -230,15 +299,19 @@ func (s *OCPPServer) handleFrame(ctx context.Context, c *ocppConn, raw []byte) {
 		}
 		reply = map[string]any{}
 	case "StartTransaction":
-		c.txID++
+		c.txID = int(now.Unix()) // Et nyt nummer hver gang, også efter en genstart
 		c.telemetry.State = domain.ChargerCharging
 		reply = map[string]any{"transactionId": c.txID, "idTagInfo": map[string]any{"status": "Accepted"}}
 	case "StopTransaction":
+		c.txID = 0
 		c.telemetry.State = domain.ChargerPaused
 		c.telemetry.PowerW = 0
 		c.telemetry.CurrentA = 0
 		reply = map[string]any{"idTagInfo": map[string]any{"status": "Accepted"}}
 	case "MeterValues":
+		if tx, ok := payload["transactionId"].(float64); ok && tx > 0 {
+			c.txID = int(tx) // Så en ladning, der var i gang før en genstart, også kan stoppes
+		}
 		parseMeterValues(payload, &c.telemetry)
 		reply = map[string]any{}
 	default:

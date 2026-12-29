@@ -1,6 +1,7 @@
 import { Clock, Loader2, BatteryCharging, MapPin, SlidersHorizontal, Square, Zap, Flame } from "lucide-react";
 import type { VehicleView } from "../api/client";
 import { fmtDayTime, fmtKwh, fmtMoney, fmtTime } from "../lib/format";
+import { planHidden } from "../lib/plan";
 
 export type ChargeButton = "smart" | "now" | "stop";
 
@@ -39,11 +40,9 @@ export function ChargeCard({
   onOpenTrip,
 }: Props) {
   const v = view.vehicle;
-  const code = view.status?.code ?? "";
   const lit = view.status?.button ?? "";
   // Ved stop, gæst, Styr selv og slået fra gælder planen ikke, så den vises ikke.
-  const planHidden = lit === "stop" || lit === "manual" || code === "disabled" || code.startsWith("guest_");
-  const blocks = planHidden ? [] : (view.blocks ?? []);
+  const blocks = planHidden(view, guestActive) ? [] : (view.blocks ?? []);
   // Mens gæsten lader, er der kun ét at trykke på: Stop Gæst øverst på siden.
   const buttons = guestActive ? [] : plugged ? BUTTONS : BUTTONS.slice(0, 1);
   const linkIdle = "bg-[var(--surface-2)] border-[var(--line)] hover:bg-[var(--surface-hover)]";

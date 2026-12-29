@@ -28,6 +28,7 @@ import {
 } from "../api/client";
 import { GuestChargeModal } from "../components/GuestChargeModal";
 import { ModalSheet } from "../components/ModalSheet";
+import { toNumber } from "../components/NumberInput";
 import { fmtDayTime, fmtKw, fmtKwh } from "../lib/format";
 
 interface Props {
@@ -508,6 +509,9 @@ function VehicleEditModal({
   const [saving, setSaving] = useState(false);
 
   const save = async () => {
+    if (!name.trim()) return onToast("Skriv et navn til bilen", true);
+    const kwh = toNumber(String(capacity));
+    if (!(kwh >= 5 && kwh <= 300)) return onToast("Skriv bilens batteri i kWh, fx 57,5", true);
     setSaving(true);
     try {
       const haCfg: Record<string, string> = {};
@@ -520,7 +524,7 @@ function VehicleEditModal({
         name: name.trim(),
         model_name: modelName.trim(),
         model_key: modelKey.trim(),
-        capacity_kwh: Number(capacity) || 60,
+        capacity_kwh: kwh,
         chemistry,
         rfid_tag: rfid.trim(),
         vin: vin.trim(),
@@ -762,12 +766,14 @@ function AddVehicleModal({
           type="button"
           disabled={saving || !name.trim()}
           onClick={async () => {
+            const kwh = toNumber(capacity);
+            if (!(kwh >= 5 && kwh <= 300)) return onToast("Skriv bilens batteri i kWh, fx 57,5", true);
             setSaving(true);
             try {
               await api.createVehicle({
                 name: name.trim(),
                 model_name: modelName.trim(),
-                capacity_kwh: Number(capacity) || 60,
+                capacity_kwh: kwh,
                 chemistry,
                 api_driver: driver,
               });
@@ -817,6 +823,10 @@ function ChargerEditModal({
   const [saving, setSaving] = useState(false);
 
   const save = async () => {
+    const max = toNumber(String(maxA));
+    const min = toNumber(String(minA));
+    if (!(max >= 6 && max <= 80)) return onToast("Skriv ladeboksens højeste strøm i ampere, fx 16", true);
+    if (!(min >= 6 && min <= max)) return onToast("Den laveste strøm skal være mindst 6 A og ikke over den højeste", true);
     setSaving(true);
     try {
       const cfg: Record<string, unknown> = {};
@@ -828,8 +838,8 @@ function ChargerEditModal({
       await api.patchCharger(charger.id, {
         name: name.trim(),
         driver,
-        max_current: Number(maxA) || 16,
-        min_current: Number(minA) || 6,
+        max_current: max,
+        min_current: min,
         phases: Number(phases) || 3,
         active_vehicle_id: activeVehicleId,
         enabled,
@@ -854,7 +864,7 @@ function ChargerEditModal({
           <Field label="Driver">
             <select className={INPUT_CLS} value={driver} onChange={(e) => setDriver(e.target.value)}>
               <option value="zaptec">Zaptec</option>
-              <option value="ocpp">OCPP 1.6J / 2.0.1</option>
+              <option value="ocpp">OCPP 1.6J</option>
               <option value="goe">go-eCharger (lokal LAN)</option>
               <option value="ha_bridge">Home Assistant</option>
               <option value="simulator">Simulator</option>
@@ -972,7 +982,7 @@ function AddChargerModal({
         </Field>
         <Field label="Driver">
           <select className={INPUT_CLS} value={driver} onChange={(e) => setDriver(e.target.value)}>
-            <option value="ocpp">OCPP 1.6J / 2.0.1</option>
+            <option value="ocpp">OCPP 1.6J</option>
             <option value="zaptec">Zaptec</option>
             <option value="goe">go-eCharger (LAN)</option>
             <option value="ha_bridge">Home Assistant</option>
@@ -1017,6 +1027,8 @@ function AddChargerModal({
           type="button"
           disabled={saving || !name.trim()}
           onClick={async () => {
+            const max = toNumber(String(maxA));
+            if (!(max >= 6 && max <= 80)) return onToast("Skriv ladeboksens højeste strøm i ampere, fx 16", true);
             setSaving(true);
             try {
               const config: Record<string, unknown> = {};
@@ -1031,7 +1043,7 @@ function AddChargerModal({
                 ...(driver === "ocpp" && hostOrId.trim() ? { id: hostOrId.trim() } : {}),
                 name: name.trim(),
                 driver,
-                max_current: Number(maxA) || 16,
+                max_current: max,
                 min_current: 6,
                 phases: 3,
                 active_vehicle_id: activeVehicleId,

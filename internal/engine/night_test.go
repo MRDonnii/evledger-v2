@@ -42,8 +42,10 @@ type fakeBox struct {
 	openAt    time.Time
 	stalled   bool // Bilen trækker ikke, selv om boksen er åben
 	offline   bool
-	failCmds  int  // Så mange kommandoer svarer skyen fejl på
-	blank     bool // Skyen svarer uden tilstand
+	failCmds  int    // Så mange kommandoer svarer skyen fejl på
+	blank     bool   // Skyen svarer uden tilstand
+	onState   func() // Kaldes én gang, mens motoren venter på svar fra skyen
+	onCmd     func() // Kaldes, når en kommando når frem
 	car       *fakeCar
 
 	charging bool
@@ -115,6 +117,10 @@ func (b *fakeBox) unplug() {
 func (b *fakeBox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if hook := b.onState; hook != nil && strings.HasSuffix(r.URL.Path, "/state") {
+		b.onState = nil
+		hook()
+	}
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/oauth/token"):
 		_, _ = w.Write([]byte(`{"access_token":"x","expires_in":999999}`))
@@ -144,6 +150,9 @@ func (b *fakeBox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		cmd := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		b.note(cmd)
+		if b.onCmd != nil {
+			b.onCmd()
+		}
 		if b.failCmds > 0 {
 			b.failCmds--
 			http.Error(w, "fejl", http.StatusInternalServerError)
