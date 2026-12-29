@@ -111,7 +111,9 @@ func TestStatusNightStopAndBack(t *testing.T) {
 		t.Fatalf("aktivitet efter stop: %+v", a)
 	}
 	n.press(domain.ModeSmart)
-	n.wait(3 * time.Minute)
+	n.wait(30 * time.Second)
+	n.says("starting", "smart", "Starter om et par minutter. Ladeboksen skal have lidt ro")
+	n.wait(150 * time.Second)
 	n.untilCharging()
 	n.says("scheduled_charging", "smart")
 

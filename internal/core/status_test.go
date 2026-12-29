@@ -84,6 +84,8 @@ func TestStatusSentences(t *testing.T) {
 			[]func(*StatusInput){charging, empty, mode(domain.ModePause), func(in *StatusInput) { in.Snap.StopErrors = 2 }}},
 		{"færdig", "target_reached", "smart", "Færdig. Bilen er på 80 %.",
 			[]func(*StatusInput){empty, func(in *StatusInput) { in.Reached, in.Soc = true, soc(80) }}},
+		{"starter efter ro", "starting", "smart", "Starter om et par minutter. Ladeboksen skal have lidt ro, før den kan starte igen.",
+			[]func(*StatusInput){func(in *StatusInput) { in.Resting, in.Snap.Want = true, true }}},
 		{"starter", "starting", "smart", "Starter – venter på bilen.",
 			[]func(*StatusInput){func(in *StatusInput) {
 				in.Code, in.Snap.Want, in.Snap.LastCommand, in.Snap.LastCommandAt = "settling", true, domain.ActionStart, now

@@ -875,6 +875,7 @@ func (e *Engine) Tick(ctx context.Context) {
 
 		// Statussætningen laves her og ingen andre steder, når styringen har besluttet sig, og kommandoen er sendt
 		sin := e.statusInput(now, ch, tel, out.StatusCode, isGuestCharger, dryRun)
+		sin.Resting = out.Action == domain.ActionStart && strings.HasPrefix(e.lastRejected[ch.ID], string(domain.ActionStart)+":")
 		v, hasVeh := vehByID[ch.ActiveVehicleID]
 		if sin.NoVehicle = !hasVeh; hasVeh {
 			sin.addVehicle(v, goalByVeh[v.ID], planByVeh[v.ID], planInByVeh[v.ID], reached || out.StatusCode == "target_reached", tel.EnergyKwh)

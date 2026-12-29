@@ -23,6 +23,8 @@ type StatusInput struct {
 	NoCharger bool // Bilen hører ikke til nogen ladeboks
 	Away      bool // Bilen lader et andet sted end hjemme
 
+	Resting bool // En start venter, til ladeboksen har haft ro efter det sidste stop
+
 	Code   string       // Styringens eget svar (ControlOutput.StatusCode)
 	Snap   ControlState // Styringens hukommelse, se Controller.Snapshot
 	Online bool         // Ladeboksen har svaret for nylig
@@ -154,6 +156,8 @@ func (in StatusInput) describe() (code, text string) {
 		return "start_failed", "Bilen vil ikke lade, selv om den er bedt om det. Tjek kablet, og tryk Lad nu."
 	case s.Want && s.StartErrors > 0:
 		return "start_error", "Ladeboksen tog ikke imod starten. Jeg prøver igen om lidt."
+	case in.Resting:
+		return "starting", "Starter om et par minutter. Ladeboksen skal have lidt ro, før den kan starte igen."
 	case s.Want, justSent(domain.ActionStart):
 		return "starting", "Starter – venter på bilen."
 	case len(in.Blocks) > 0:
