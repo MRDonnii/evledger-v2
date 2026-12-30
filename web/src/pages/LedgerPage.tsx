@@ -22,6 +22,8 @@ export function LedgerPage({ currency, onToast }: Props) {
   const [onlyBusiness, setOnlyBusiness] = useState<boolean>(false);
   const [query, setQuery] = useState<string>("");
   const [editTrip, setEditTrip] = useState<Trip | null>(null);
+  const [chartMetric, setChartMetric] = useState<"kwh" | "cost">("kwh");
+  const [selectedYear, setSelectedYear] = useState<number | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -106,8 +108,43 @@ export function LedgerPage({ currency, onToast }: Props) {
     [filteredTrips],
   );
 
-  const months6 = (history?.months ?? []).slice(0, 6).reverse();
-  const maxKwh = Math.max(10, ...months6.map((m) => m.kwh));
+  const availableYears = useMemo(() => {
+    const yrs = new Set<number>();
+    (history?.months ?? []).forEach((m) => {
+      const y = parseInt(m.month.slice(0, 4), 10);
+      if (!Number.isNaN(y)) yrs.add(y);
+    });
+    if (yrs.size === 0) yrs.add(new Date().getFullYear());
+    return Array.from(yrs).sort((a, b) => b - a);
+  }, [history]);
+
+  const activeYear = selectedYear ?? availableYears[0] ?? new Date().getFullYear();
+  const prevYear = activeYear - 1;
+
+  const yearComparison = useMemo(() => {
+    const byKey = new Map<string, { kwh: number; cost: number; sessions: number }>();
+    (history?.months ?? []).forEach((m) => {
+      byKey.set(m.month, { kwh: m.kwh, cost: m.cost, sessions: m.sessions });
+    });
+    const labels = ["Jan", "Feb", "Mar", "Apr", "Maj", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dec"];
+    const rows = labels.map((label, idx) => {
+      const mm = String(idx + 1).padStart(2, "0");
+      const cur = byKey.get(`${activeYear}-${mm}`) ?? { kwh: 0, cost: 0, sessions: 0 };
+      const prev = byKey.get(`${prevYear}-${mm}`) ?? { kwh: 0, cost: 0, sessions: 0 };
+      return { mm, label, cur, prev };
+    });
+    const curTotalKwh = rows.reduce((a, r) => a + r.cur.kwh, 0);
+    const prevTotalKwh = rows.reduce((a, r) => a + r.prev.kwh, 0);
+    const curTotalCost = rows.reduce((a, r) => a + r.cur.cost, 0);
+    const prevTotalCost = rows.reduce((a, r) => a + r.prev.cost, 0);
+    const hasPrevData = prevTotalKwh > 0 || prevTotalCost > 0;
+    const maxVal = Math.max(
+      10,
+      ...rows.map((r) => (chartMetric === "kwh" ? r.cur.kwh : r.cur.cost)),
+      ...rows.map((r) => (chartMetric === "kwh" ? r.prev.kwh : r.prev.cost)),
+    );
+    return { rows, curTotalKwh, prevTotalKwh, curTotalCost, prevTotalCost, hasPrevData, maxVal };
+  }, [history, activeYear, prevYear, chartMetric]);
 
   return (
     <div className="space-y-4">
@@ -169,24 +206,94 @@ export function LedgerPage({ currency, onToast }: Props) {
         </div>
       )}
 
-      {/* 6-måneders søjlegraf */}
-      {months6.length > 0 && (
+      {/* Månedligt forbrug med sammenligning af sidste år */}
+      {(history?.months?.length ?? 0) > 0 && (
         <section className="ev-panel p-4 sm:p-5">
-          <h2 className="text-base font-semibold mb-3">Månedligt forbrug (seneste 6 måneder)</h2>
-          <div className="grid grid-cols-6 gap-2 items-end h-36 pt-4">
-            {months6.map((m) => {
-              const hPct = Math.max(8, Math.round((m.kwh / maxKwh) * 100));
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-base font-semibold">
+                Månedligt forbrug ({activeYear} vs. {prevYear})
+              </h2>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-[var(--ink-muted)] tabular">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-[var(--charge)]/85 inline-block" />
+                  <strong className="text-[var(--ink)]">{activeYear}:</strong>{" "}
+                  {fmtKwh(yearComparison.curTotalKwh)} · {fmtMoney(yearComparison.curTotalCost, currency)}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-[var(--ink-faint)]/45 border border-[var(--line)] inline-block" />
+                  <strong className="text-[var(--ink)]">{prevYear}:</strong>{" "}
+                  {yearComparison.hasPrevData
+                    ? `${fmtKwh(yearComparison.prevTotalKwh)} · ${fmtMoney(yearComparison.prevTotalCost, currency)}`
+                    : "Ingen data"}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 no-print">
+              {availableYears.length > 1 && (
+                <select
+                  aria-label="Vælg år"
+                  value={activeYear}
+                  onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
+                  className="px-2.5 py-1.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)] text-xs font-semibold min-h-[34px]"
+                >
+                  {availableYears.map((y) => (
+                    <option key={y} value={y}>
+                      {y} vs. {y - 1}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--line)]">
+                <button
+                  type="button"
+                  onClick={() => setChartMetric("kwh")}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                    chartMetric === "kwh" ? "bg-[var(--surface)] text-[var(--ink)] shadow-sm" : "text-[var(--ink-muted)]"
+                  }`}
+                >
+                  kWh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMetric("cost")}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                    chartMetric === "cost" ? "bg-[var(--surface)] text-[var(--ink)] shadow-sm" : "text-[var(--ink-muted)]"
+                  }`}
+                >
+                  {currency}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-12 gap-1 sm:gap-2 items-end h-44 pt-5">
+            {yearComparison.rows.map((r) => {
+              const curVal = chartMetric === "kwh" ? r.cur.kwh : r.cur.cost;
+              const prevVal = chartMetric === "kwh" ? r.prev.kwh : r.prev.cost;
+              const curPct = curVal > 0 ? Math.max(6, Math.round((curVal / yearComparison.maxVal) * 100)) : 0;
+              const prevPct = prevVal > 0 ? Math.max(6, Math.round((prevVal / yearComparison.maxVal) * 100)) : 0;
+              const title = `${r.label} ${activeYear}: ${fmtKwh(r.cur.kwh)} · ${fmtMoney(r.cur.cost, currency)}\n${r.label} ${prevYear}: ${fmtKwh(r.prev.kwh)} · ${fmtMoney(r.prev.cost, currency)}`;
               return (
-                <div key={m.month} className="flex flex-col items-center gap-1.5 h-full justify-end">
-                  <span className="text-[11px] font-semibold tabular text-[var(--ink-muted)]">
-                    {Math.round(m.kwh)}
+                <div
+                  key={r.mm}
+                  className="flex flex-col items-center gap-1.5 h-full justify-end min-w-0"
+                  title={title}
+                >
+                  <span className="hidden sm:block text-[10px] font-semibold tabular text-[var(--ink-muted)] truncate max-w-full">
+                    {curVal > 0 ? Math.round(curVal) : ""}
                   </span>
-                  <div
-                    className="w-full max-w-[44px] rounded-t-lg bg-[var(--charge)]/85"
-                    style={{ height: `${hPct}%` }}
-                    title={`${m.month}: ${fmtKwh(m.kwh)} · ${fmtMoney(m.cost, currency)}`}
-                  />
-                  <span className="text-[11px] tabular text-[var(--ink-faint)]">{m.month.slice(5)}</span>
+                  <div className="w-full flex-1 flex items-end justify-center gap-0.5 sm:gap-1 min-h-0">
+                    <div
+                      className="flex-1 max-w-[18px] rounded-t-md bg-[var(--ink-faint)]/40 border border-[var(--line)]/80 transition-all"
+                      style={{ height: `${prevPct}%`, minHeight: prevVal > 0 ? "4px" : "0px" }}
+                    />
+                    <div
+                      className="flex-1 max-w-[18px] rounded-t-md bg-[var(--charge)]/85 transition-all"
+                      style={{ height: `${curPct}%`, minHeight: curVal > 0 ? "4px" : "0px" }}
+                    />
+                  </div>
+                  <span className="text-[10px] sm:text-[11px] tabular text-[var(--ink-faint)]">{r.label}</span>
                 </div>
               );
             })}
