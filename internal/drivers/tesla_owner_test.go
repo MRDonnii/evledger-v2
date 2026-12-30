@@ -100,22 +100,30 @@ func TestTeslaOwnerSettleWindowTTL(t *testing.T) {
 		t.Fatalf("parked unlocked: got %v, want %v", got, settlePollTTL)
 	}
 
-	// 4. Uændret ulåst efter 3+ min -> falder tilbage til 5m (ingen batteridræn)
+	// 4. Efter 3 min uændret ulåst -> skifter til 45s rolig efter-polling (fanger længere ud-/indstigning)
+	cli.settleFastUntil = now.Add(-1 * time.Second)
+	cli.updateSettleWindowLocked(parkedUnlocked, parkedUnlocked, now)
+	if got := cli.ttlLocked(); got != settleSlowTTL {
+		t.Fatalf("3-15m unlocked: got %v, want %v", got, settleSlowTTL)
+	}
+
+	// 5. Efter 15+ min uændret ulåst -> falder tilbage til 5m (ingen batteridræn)
 	cli.settleUntil = now.Add(-1 * time.Second)
 	cli.updateSettleWindowLocked(parkedUnlocked, parkedUnlocked, now)
 	if got := cli.ttlLocked(); got != parkedPollTTL {
-		t.Fatalf("unchanged unlocked after window: got %v, want %v", got, parkedPollTTL)
+		t.Fatalf("unchanged unlocked after 15m: got %v, want %v", got, parkedPollTTL)
 	}
 
-	// 5. Bilen låses og alt er lukket -> 5m med det samme
+	// 6. Bilen låses og alt er lukket -> 5m med det samme
 	parkedLocked := mk(true, "P", boolPtr(true), false, false)
 	cli.cached = parkedLocked
-	cli.settleUntil = now.Add(2 * time.Minute)
+	cli.settleFastUntil = now.Add(2 * time.Minute)
+	cli.settleUntil = now.Add(10 * time.Minute)
 	cli.updateSettleWindowLocked(parkedUnlocked, parkedLocked, now)
 	if got := cli.ttlLocked(); got != parkedPollTTL {
 		t.Fatalf("locked & closed: got %v, want %v", got, parkedPollTTL)
 	}
-	if !cli.settleUntil.IsZero() {
-		t.Fatalf("expected settleUntil to be cleared when locked & closed")
+	if !cli.settleFastUntil.IsZero() || !cli.settleUntil.IsZero() {
+		t.Fatalf("expected settle windows to be cleared when locked & closed")
 	}
 }
