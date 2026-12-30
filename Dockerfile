@@ -24,6 +24,7 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata tailscale
 WORKDIR /app
 COPY --from=go-build /out/evledger /usr/local/bin/evledger
+COPY assets/default_model3d/ /app/assets/default_model3d/
 RUN mkdir -p /data/uploads /data/backups
 
 ENV EVLEDGER_ADDR=":8782" \

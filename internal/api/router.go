@@ -25,25 +25,36 @@ import (
 )
 
 type Server struct {
-	db         *store.DB
-	auth       *auth.Manager
-	eng        *engine.Engine
-	afirMap    *AfirMapService
-	uploadsDir string
-	backupsDir string
-	webFS      fs.FS
-	saving     sync.Mutex // Holdes, mens et valg læses, ændres og gemmes
+	db                *store.DB
+	auth              *auth.Manager
+	eng               *engine.Engine
+	afirMap           *AfirMapService
+	uploadsDir        string
+	backupsDir        string
+	bundledModel3DDir string
+	webFS             fs.FS
+	saving            sync.Mutex // Holdes, mens et valg læses, ændres og gemmes
+}
+
+func defaultBundledModel3DDir() string {
+	for _, cand := range []string{"/app/assets/default_model3d", "assets/default_model3d"} {
+		if st, err := os.Stat(filepath.Join(cand, "model.glb")); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return ""
 }
 
 func New(db *store.DB, authMgr *auth.Manager, eng *engine.Engine, dataDir string, webFS fs.FS) *Server {
 	return &Server{
-		db:         db,
-		auth:       authMgr,
-		eng:        eng,
-		afirMap:    newAfirMapService(dataDir),
-		uploadsDir: filepath.Join(dataDir, "uploads"),
-		backupsDir: filepath.Join(dataDir, "backups"),
-		webFS:      webFS,
+		db:                db,
+		auth:              authMgr,
+		eng:               eng,
+		afirMap:           newAfirMapService(dataDir),
+		uploadsDir:        filepath.Join(dataDir, "uploads"),
+		backupsDir:        filepath.Join(dataDir, "backups"),
+		bundledModel3DDir: defaultBundledModel3DDir(),
+		webFS:             webFS,
 	}
 }
 
@@ -73,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v2/export/sessions.csv", s.requireAuth(s.handleExportSessionsCSV))
 	mux.HandleFunc("GET /api/v2/export/trips.csv", s.requireAuth(s.handleExportTripsCSV))
 	mux.HandleFunc("GET /api/uploads/{file}", s.handleUploadFile)
+	mux.HandleFunc("GET /api/v2/assets/default_model3d/{file}", s.handleBundledModel3DFile)
 
 	// Skrive-endpoints (admin / family)
 	mux.HandleFunc("GET /api/v2/vehicles", s.requireAuth(s.handleListVehicles))
@@ -929,6 +941,32 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, full)
 }
 
+func (s *Server) handleBundledModel3DFile(w http.ResponseWriter, r *http.Request) {
+	if s.bundledModel3DDir == "" {
+		http.NotFound(w, r)
+		return
+	}
+	file := filepath.Base(strings.TrimSpace(r.PathValue("file")))
+	switch file {
+	case "model.glb":
+		w.Header().Set("Content-Type", "model/gltf-binary")
+	case "meta.json":
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	case "studio.png":
+		w.Header().Set("Content-Type", "image/png")
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	full := filepath.Join(s.bundledModel3DDir, file)
+	if _, err := os.Stat(full); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, full)
+}
+
 func (s *Server) handleGetVehicleModel3D(w http.ResponseWriter, r *http.Request, _ *domain.User) {
 	id := filepath.Base(strings.TrimSpace(r.PathValue("id")))
 	if id == "" || id == "." || strings.Contains(id, "..") {
@@ -938,6 +976,31 @@ func (s *Server) handleGetVehicleModel3D(w http.ResponseWriter, r *http.Request,
 	glbPath := filepath.Join(s.uploadsDir, "veh_"+id+".glb")
 	st, err := os.Stat(glbPath)
 	if err != nil {
+		// Falder tilbage til pakkens indbyggede 3D-standardmodel, hvis bilen ikke har sin egen upload.
+		if s.bundledModel3DDir != "" {
+			if bst, berr := os.Stat(filepath.Join(s.bundledModel3DDir, "model.glb")); berr == nil && !bst.IsDir() {
+				_, hasMeta := os.Stat(filepath.Join(s.bundledModel3DDir, "meta.json"))
+				_, hasStudio := os.Stat(filepath.Join(s.bundledModel3DDir, "studio.png"))
+				ver := bst.ModTime().Unix()
+				resp := map[string]any{
+					"exists":     true,
+					"bundled":    true,
+					"size":       bst.Size(),
+					"updated_at": bst.ModTime().UTC().Format(time.RFC3339),
+					"model_url":  fmt.Sprintf("/api/v2/assets/default_model3d/model.glb?v=%d", ver),
+					"has_meta":   hasMeta == nil,
+					"has_studio": hasStudio == nil,
+				}
+				if hasMeta == nil {
+					resp["meta_url"] = fmt.Sprintf("/api/v2/assets/default_model3d/meta.json?v=%d", ver)
+				}
+				if hasStudio == nil {
+					resp["studio_url"] = fmt.Sprintf("/api/v2/assets/default_model3d/studio.png?v=%d", ver)
+				}
+				writeJSON(w, http.StatusOK, resp)
+				return
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"exists": false})
 		return
 	}

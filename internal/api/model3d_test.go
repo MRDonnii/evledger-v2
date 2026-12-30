@@ -91,3 +91,36 @@ func TestVehicleModel3DUploadZipAndInfoLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestVehicleModel3DBundledFallback(t *testing.T) {
+	uploads := t.TempDir()
+	bundled := t.TempDir()
+	_ = os.WriteFile(filepath.Join(bundled, "model.glb"), append([]byte("glTF"), make([]byte, 32)...), 0o644)
+	_ = os.WriteFile(filepath.Join(bundled, "meta.json"), []byte(`{"model":"model3_high"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(bundled, "studio.png"), []byte("\x89PNG\r\n\x1a\n1234"), 0o644)
+
+	srv := &Server{uploadsDir: uploads, bundledModel3DDir: bundled}
+	admin := &domain.User{ID: "u1", Username: "admin", Role: "admin"}
+
+	req := httptest.NewRequest("GET", "/api/v2/vehicles/veh1/model3d", nil)
+	req.SetPathValue("id", "veh1")
+	rec := httptest.NewRecorder()
+	srv.handleGetVehicleModel3D(rec, req, admin)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var info map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &info)
+	if info["exists"] != true || info["bundled"] != true || info["has_meta"] != true || info["has_studio"] != true {
+		t.Fatalf("expected bundled fallback info, got %v", info)
+	}
+
+	// Serve bundled file
+	fReq := httptest.NewRequest("GET", "/api/v2/assets/default_model3d/model.glb", nil)
+	fReq.SetPathValue("file", "model.glb")
+	fRec := httptest.NewRecorder()
+	srv.handleBundledModel3DFile(fRec, fReq)
+	if fRec.Code != http.StatusOK || fRec.Header().Get("Content-Type") != "model/gltf-binary" {
+		t.Fatalf("expected 200 model/gltf-binary, got %d %s", fRec.Code, fRec.Header().Get("Content-Type"))
+	}
+}
