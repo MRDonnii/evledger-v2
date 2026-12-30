@@ -76,16 +76,20 @@ TS="$(date +%Y%m%d-%H%M%S)"
 HAS_SEED=0
 if [ -n "$V1_DATA" ] && [ -f "$V1_DATA/evledger.db" ]; then
   echo "Eksporterer konsistent DB-kopi og dekrypterede adgangsnøgler til $V2_DATA ..."
+  rm -f "$V2_DATA/.v1-work.db" "$V2_DATA/.v1-work.db-wal" "$V2_DATA/.v1-work.db-shm"
+  cp -f "$V1_DATA/evledger.db" "$V2_DATA/.v1-work.db"
+  [ -f "$V1_DATA/evledger.db-wal" ] && cp -f "$V1_DATA/evledger.db-wal" "$V2_DATA/.v1-work.db-wal" || true
+  [ -f "$V1_DATA/evledger.db-shm" ] && cp -f "$V1_DATA/evledger.db-shm" "$V2_DATA/.v1-work.db-shm" || true
   cat > "$V2_DATA/.export_v1.py" <<'PY'
 import json, os, sqlite3, sys
 from cryptography.fernet import Fernet, InvalidToken
 
 ts = sys.argv[1]
-src_path = "/v1/evledger.db"
+src_path = "/v2/.v1-work.db"
 bak_path = f"/v2/backups/v1-pre-migrate-{ts}.db"
 seed_path = "/v2/v1-seed.db"
 
-src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
+src = sqlite3.connect(src_path)
 for dst_path in (bak_path, seed_path):
     if os.path.exists(dst_path):
         os.remove(dst_path)
@@ -162,7 +166,7 @@ PY
     -v "$V2_DATA:/v2" \
     "$V1_IMAGE" /v2/.export_v1.py "$TS"
   RC=$?
-  rm -f "$V2_DATA/.export_v1.py"
+  rm -f "$V2_DATA/.export_v1.py" "$V2_DATA/.v1-work.db" "$V2_DATA/.v1-work.db-wal" "$V2_DATA/.v1-work.db-shm"
   if [ "$RC" -eq 0 ] && [ -f "$V2_DATA/v1-seed.db" ]; then
     HAS_SEED=1
   else
