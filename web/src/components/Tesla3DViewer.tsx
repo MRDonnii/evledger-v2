@@ -414,6 +414,7 @@ export function Tesla3DViewer({ modelInfo, state, cameraPreset, cameraTrigger }:
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.enablePan = false;
+    controls.enableZoom = false;
     controls.minDistance = 2.6;
     controls.maxDistance = 9.5;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
