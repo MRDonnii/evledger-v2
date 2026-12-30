@@ -76,10 +76,7 @@ TS="$(date +%Y%m%d-%H%M%S)"
 HAS_SEED=0
 if [ -n "$V1_DATA" ] && [ -f "$V1_DATA/evledger.db" ]; then
   echo "Eksporterer konsistent DB-kopi og dekrypterede adgangsnøgler til $V2_DATA ..."
-  docker run --rm \
-    -v "$V1_DATA:/v1:ro" \
-    -v "$V2_DATA:/v2" \
-    "$V1_IMAGE" python3 - "$TS" <<'PY'
+  cat > "$V2_DATA/.export_v1.py" <<'PY'
 import json, os, sqlite3, sys
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -160,7 +157,13 @@ with open(sec_path, "w", encoding="utf-8") as f:
 os.chmod(sec_path, 0o600)
 print(f"V1-eksport ok: backup={bak_path} ha_url={'yes' if ha_url else 'no'} ha_token={'yes' if ha_token else 'no'} chargers={len(chargers)} vehicles={len(vehicles)}")
 PY
-  if [ $? -eq 0 ] && [ -f "$V2_DATA/v1-seed.db" ]; then
+  docker run --rm --entrypoint python3 \
+    -v "$V1_DATA:/v1:ro" \
+    -v "$V2_DATA:/v2" \
+    "$V1_IMAGE" /v2/.export_v1.py "$TS"
+  RC=$?
+  rm -f "$V2_DATA/.export_v1.py"
+  if [ "$RC" -eq 0 ] && [ -f "$V2_DATA/v1-seed.db" ]; then
     HAS_SEED=1
   else
     echo "ADVARSEL: Python-eksport fejlede — ruller tilbage til $V1_NAME"
@@ -235,21 +238,21 @@ if [ "$HAS_SEED" -eq 1 ] && [ ! -f "$V2_DATA/evledger-v2.db" ]; then
   docker stop -t 15 "$V2_NAME" >/dev/null || true
   docker rm "$V2_NAME" >/dev/null || true
 
-  docker run --rm -v "$V2_DATA:/v2" "$V1_IMAGE" python3 - <<'PY'
+  docker run --rm --entrypoint python3 -v "$V2_DATA:/v2" "$V1_IMAGE" -c "
 import sqlite3
-conn = sqlite3.connect("/v2/evledger-v2.db")
-conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('dry_run', '0')")
+conn = sqlite3.connect('/v2/evledger-v2.db')
+conn.execute(\"INSERT OR REPLACE INTO settings(key, value) VALUES('dry_run', '0')\")
 conn.commit()
 c = conn.cursor()
-u = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-v = c.execute("SELECT COUNT(*) FROM vehicles").fetchone()[0]
-ch = c.execute("SELECT COUNT(*) FROM chargers").fetchone()[0]
-s = c.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-t = c.execute("SELECT COUNT(*) FROM trips").fetchone()[0]
-dr = c.execute("SELECT value FROM settings WHERE key='dry_run'").fetchone()[0]
+u = c.execute('SELECT COUNT(*) FROM users').fetchone()[0]
+v = c.execute('SELECT COUNT(*) FROM vehicles').fetchone()[0]
+ch = c.execute('SELECT COUNT(*) FROM chargers').fetchone()[0]
+s = c.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]
+t = c.execute('SELECT COUNT(*) FROM trips').fetchone()[0]
+dr = c.execute(\"SELECT value FROM settings WHERE key='dry_run'\").fetchone()[0]
 conn.close()
-print(f"V2 DB klar: users={u} vehicles={v} chargers={ch} sessions={s} trips={t} dry_run={dr}")
-PY
+print(f'V2 DB klar: users={u} vehicles={v} chargers={ch} sessions={s} trips={t} dry_run={dr}')
+"
   rm -f "$V2_DATA/v1-seed.db" "$V2_DATA/v1-seed.db-wal" "$V2_DATA/v1-seed.db-shm"
 fi
 
