@@ -44,14 +44,16 @@ type TeslaOwnerClient struct {
 	secrets   *SecretsStore
 	client    *http.Client
 
-	mu            sync.Mutex
-	cfg           map[string]any
-	cached        *VehiclePollResult
-	lastPoll      time.Time
-	fastPollUntil time.Time
-	backoffUntil  time.Time
-	failCount     int
-	lastError     string
+	mu               sync.Mutex
+	cfg              map[string]any
+	cached           *VehiclePollResult
+	lastPoll         time.Time
+	fastPollUntil    time.Time
+	settleUntil      time.Time
+	lastUnsettledSig string
+	backoffUntil     time.Time
+	failCount        int
+	lastError        string
 
 	lastGeoLat  float64
 	lastGeoLon  float64
@@ -101,8 +103,10 @@ func (t *TeslaOwnerClient) PollFast(d time.Duration) {
 }
 
 const (
-	parkedPollTTL  = 5 * time.Minute // Parkeret eller sovende bil: hold igen, så den kan falde i søvn
-	drivingPollTTL = 5 * time.Second // Bilen kører: live GPS, fart og retning
+	parkedPollTTL  = 5 * time.Minute  // Parkeret eller sovende bil: hold igen, så den kan falde i søvn
+	settlePollTTL  = 15 * time.Second // Vågen bil lige efter parkering/ulåsning/åben dør: fang lukning & walk-away lock
+	settleWindow   = 3 * time.Minute  // Maks. varighed uden ny ændring, så parkeret bil aldrig holdes vågen
+	drivingPollTTL = 5 * time.Second  // Bilen kører: live GPS, fart og retning
 	pollSlack      = 500 * time.Millisecond
 
 	// Mister bilen kortvarigt mobilforbindelsen under kørsel (tunnel, dødt område), holdes seneste måling så længe.
@@ -112,6 +116,75 @@ const (
 	staleAfter = 15 * time.Minute
 )
 
+// isUnsettled er sand når en vågen, parkeret bil er ulåst eller har en åben dør, frunk eller bagagerum.
+func isUnsettled(res *VehiclePollResult) bool {
+	if res == nil || !res.Awake {
+		return false
+	}
+	if res.Telemetry.Locked != nil && !*res.Telemetry.Locked {
+		return true
+	}
+	if d := res.Telemetry.Details; d != nil {
+		if d.DoorFL || d.DoorFR || d.DoorRL || d.DoorRR || d.TrunkOpen || d.FrunkOpen {
+			return true
+		}
+	}
+	return false
+}
+
+func unsettledSignature(res *VehiclePollResult) string {
+	if res == nil {
+		return ""
+	}
+	locked := "nil"
+	if res.Telemetry.Locked != nil {
+		if *res.Telemetry.Locked {
+			locked = "1"
+		} else {
+			locked = "0"
+		}
+	}
+	var doors, trunk, frunk bool
+	if d := res.Telemetry.Details; d != nil {
+		doors = d.DoorFL || d.DoorFR || d.DoorRL || d.DoorRR
+		trunk = d.TrunkOpen
+		frunk = d.FrunkOpen
+	}
+	return fmt.Sprintf("drv=%t|l=%s|d=%t|t=%t|f=%t", res.Telemetry.IsDriving(), locked, doors, trunk, frunk)
+}
+
+// updateSettleWindowLocked opdaterer det korte efter-polling-vindue, så lukning af døre/bagagerum og walk-away-låsning
+// altid fanges inden bilen falder i søvn, men stopper straks når bilen er låst og lukket (eller efter settleWindow uden ændring).
+func (t *TeslaOwnerClient) updateSettleWindowLocked(prev, res *VehiclePollResult, now time.Time) {
+	if res == nil || !res.Awake {
+		t.settleUntil = time.Time{}
+		t.lastUnsettledSig = ""
+		return
+	}
+	wasDriving := prev != nil && prev.Telemetry.IsDriving()
+	sig := unsettledSignature(res)
+
+	if res.Telemetry.IsDriving() {
+		// Under kørsel polles der hvert 5. sekund; husk signaturen så overgang til P straks starter settle-vinduet.
+		t.lastUnsettledSig = sig
+		return
+	}
+
+	if !isUnsettled(res) {
+		// Parkeret, låst og alle døre/bagagerum/frunk lukket: stop hurtig polling med det samme.
+		t.settleUntil = time.Time{}
+		t.lastUnsettledSig = sig
+		return
+	}
+
+	// Bilen er vågen og ulåst eller har åben dør/bagagerum/frunk.
+	// Start/forny kun 3-minutters vinduet ved overgang fra kørsel, opvågning, eller når en dør/klap/lås ændrer sig.
+	if wasDriving || prev == nil || !prev.Awake || sig != t.lastUnsettledSig {
+		t.settleUntil = now.Add(settleWindow)
+	}
+	t.lastUnsettledSig = sig
+}
+
 // drivingLocked er sand når seneste måling viser en vågen bil i bevægelse, og målingen er frisk nok til at stole på.
 func (t *TeslaOwnerClient) drivingLocked() bool {
 	return t.cached != nil && t.cached.Awake && t.cached.Telemetry.IsDriving() &&
@@ -119,12 +192,15 @@ func (t *TeslaOwnerClient) drivingLocked() bool {
 }
 
 func (t *TeslaOwnerClient) ttlLocked() time.Duration {
+	now := time.Now()
 	normal := parkedPollTTL
 	// Også en forældet kørselsmåling skal tjekkes hurtigt, ellers står bilen som kørende i minutter efter turen.
 	if t.cached != nil && t.cached.Telemetry.IsDriving() {
 		normal = drivingPollTTL
+	} else if t.cached != nil && t.cached.Awake && now.Before(t.settleUntil) {
+		normal = settlePollTTL
 	}
-	if time.Now().Before(t.fastPollUntil) && normal > 60*time.Second {
+	if now.Before(t.fastPollUntil) && normal > 60*time.Second {
 		return 60 * time.Second
 	}
 	return normal
@@ -623,7 +699,9 @@ func (t *TeslaOwnerClient) fetchVehicleData(ctx context.Context, tok, vid string
 	}
 
 	t.mu.Lock()
+	prev := t.cached
 	t.cached = res
+	t.updateSettleWindowLocked(prev, res, now)
 	t.lastPoll = started // Regnes fra kaldets start, så svartiden ikke lægges oven i 5-sekunders takten
 	t.failCount = 0
 	t.backoffUntil = time.Time{}
@@ -663,6 +741,8 @@ func (t *TeslaOwnerClient) asleepSnapshot() *VehiclePollResult {
 	tel.VehicleID = t.vehicleID
 	tel.Awake = false
 	tel.ShiftState = "P"
+	t.settleUntil = time.Time{}
+	t.lastUnsettledSig = ""
 	z := 0.0
 	tel.SpeedKmh = &z
 	f := false

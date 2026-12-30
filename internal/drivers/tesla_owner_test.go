@@ -1,6 +1,11 @@
 package drivers
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/MRDonnii/evledger-v2/internal/domain"
+)
 
 func TestFormatShortDanishAddress(t *testing.T) {
 	cases := []struct {
@@ -46,5 +51,71 @@ func TestFormatShortDanishAddress(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTeslaOwnerSettleWindowTTL(t *testing.T) {
+	boolPtr := func(b bool) *bool { return &b }
+	mk := func(awake bool, shift string, locked *bool, trunk, doors bool) *VehiclePollResult {
+		return &VehiclePollResult{
+			Online: awake,
+			Awake:  awake,
+			ReadAt: time.Now(),
+			Telemetry: domain.VehicleTelemetry{
+				Awake:      awake,
+				ShiftState: shift,
+				Locked:     locked,
+				Details: &domain.VehicleDetails{
+					TrunkOpen: trunk,
+					DoorFL:    doors,
+				},
+			},
+		}
+	}
+
+	cli := NewTeslaOwnerClient("veh1", nil, nil)
+	now := time.Now()
+
+	// 1. Kører -> 5s
+	drv := mk(true, "D", boolPtr(true), false, false)
+	cli.cached = drv
+	cli.updateSettleWindowLocked(nil, drv, now)
+	if got := cli.ttlLocked(); got != drivingPollTTL {
+		t.Fatalf("driving: got %v, want %v", got, drivingPollTTL)
+	}
+
+	// 2. Lige parkeret (P, ulåst, åbent bagagerum) -> 15s settle-polling
+	parkedOpen := mk(true, "P", boolPtr(false), true, false)
+	cli.cached = parkedOpen
+	cli.updateSettleWindowLocked(drv, parkedOpen, now)
+	if got := cli.ttlLocked(); got != settlePollTTL {
+		t.Fatalf("parked open trunk: got %v, want %v", got, settlePollTTL)
+	}
+
+	// 3. Bagagerum lukket, stadig ulåst (tilstand ændret -> fornyer settle-vindue) -> 15s
+	parkedUnlocked := mk(true, "P", boolPtr(false), false, false)
+	cli.cached = parkedUnlocked
+	cli.updateSettleWindowLocked(parkedOpen, parkedUnlocked, now)
+	if got := cli.ttlLocked(); got != settlePollTTL {
+		t.Fatalf("parked unlocked: got %v, want %v", got, settlePollTTL)
+	}
+
+	// 4. Uændret ulåst efter 3+ min -> falder tilbage til 5m (ingen batteridræn)
+	cli.settleUntil = now.Add(-1 * time.Second)
+	cli.updateSettleWindowLocked(parkedUnlocked, parkedUnlocked, now)
+	if got := cli.ttlLocked(); got != parkedPollTTL {
+		t.Fatalf("unchanged unlocked after window: got %v, want %v", got, parkedPollTTL)
+	}
+
+	// 5. Bilen låses og alt er lukket -> 5m med det samme
+	parkedLocked := mk(true, "P", boolPtr(true), false, false)
+	cli.cached = parkedLocked
+	cli.settleUntil = now.Add(2 * time.Minute)
+	cli.updateSettleWindowLocked(parkedUnlocked, parkedLocked, now)
+	if got := cli.ttlLocked(); got != parkedPollTTL {
+		t.Fatalf("locked & closed: got %v, want %v", got, parkedPollTTL)
+	}
+	if !cli.settleUntil.IsZero() {
+		t.Fatalf("expected settleUntil to be cleared when locked & closed")
 	}
 }
