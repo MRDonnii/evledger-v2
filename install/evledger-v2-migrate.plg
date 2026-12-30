@@ -1,0 +1,289 @@
+<?xml version='1.0' standalone='yes'?>
+<PLUGIN name="evledger-v2-migrate" author="MRDonnii" version="2026.12.30" pluginURL="https://raw.githubusercontent.com/MRDonnii/evledger-v2/main/install/evledger-v2-migrate.plg" support="https://github.com/MRDonnii/evledger-v2">
+<CHANGES>
+Engangsinstallation og migrering fra EV Ledger v1 (evledger-server) til EV Ledger v2 (evledger-v2) på Unraid.
+Udvidelsen fjerner sig selv igen efter start. Log: /var/log/evledger-v2-migrate.log
+</CHANGES>
+<FILE Name="/tmp/evledger-v2-migrate.sh" Mode="0700">
+<INLINE><![CDATA[
+#!/bin/bash
+set -uo pipefail
+
+echo "=== EV Ledger v2 migrering startet $(date -Iseconds) ==="
+
+V1_NAME="evledger-server"
+V2_NAME="evledger-v2"
+REPO_URL="https://github.com/MRDonnii/evledger-v2.git"
+BUILD_DIR="/tmp/evledger-v2-build"
+
+# 1. Find v1 container og datamappe
+V1_EXISTS=0
+V1_IMAGE="ghcr.io/mrdonnii/evledger-server:latest"
+V1_DATA=""
+
+if docker inspect "$V1_NAME" >/dev/null 2>&1; then
+  V1_EXISTS=1
+  V1_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$V1_NAME")"
+  V1_DATA="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$V1_NAME")"
+fi
+
+if [ -z "$V1_DATA" ]; then
+  if [ -d "/mnt/nvme_apps/appdata/evledger-server" ]; then
+    V1_DATA="/mnt/nvme_apps/appdata/evledger-server"
+  elif [ -d "/mnt/user/appdata/evledger-server" ]; then
+    V1_DATA="/mnt/user/appdata/evledger-server"
+  fi
+fi
+
+if [ -n "$V1_DATA" ]; then
+  APPDATA_ROOT="$(dirname "$V1_DATA")"
+else
+  if [ -d "/mnt/nvme_apps/appdata" ]; then
+    APPDATA_ROOT="/mnt/nvme_apps/appdata"
+  else
+    APPDATA_ROOT="/mnt/user/appdata"
+  fi
+fi
+V2_DATA="$APPDATA_ROOT/evledger-v2"
+echo "V1_EXISTS=$V1_EXISTS V1_IMAGE=$V1_IMAGE V1_DATA=${V1_DATA:-none} V2_DATA=$V2_DATA"
+
+# 2. Klon og byg evledger-v2 image (mens v1 stadig kører = minimal nedetid)
+rm -rf "$BUILD_DIR"
+echo "Kloner $REPO_URL ..."
+if ! git clone --depth 1 -b main "$REPO_URL" "$BUILD_DIR"; then
+  echo "FEJL: git clone fejlede — afbryder uden ændringer"
+  exit 1
+fi
+COMMIT="$(git -C "$BUILD_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+echo "Bygger Docker-image for commit $COMMIT ..."
+if ! nice docker build -q -t evledger-v2:latest -t "evledger-v2:$COMMIT" "$BUILD_DIR"; then
+  echo "FEJL: docker build fejlede — afbryder uden ændringer"
+  rm -rf "$BUILD_DIR"
+  exit 1
+fi
+rm -rf "$BUILD_DIR"
+echo "Docker-image bygget: evledger-v2:latest (commit $COMMIT)"
+
+mkdir -p "$V2_DATA/backups" "$V2_DATA/uploads"
+
+# 3. Stop v1 rent, lav backup af DB og eksportér secrets.json
+if [ "$V1_EXISTS" -eq 1 ]; then
+  echo "Stopper $V1_NAME ..."
+  docker stop -t 20 "$V1_NAME" >/dev/null || true
+fi
+
+TS="$(date +%Y%m%d-%H%M%S)"
+HAS_SEED=0
+if [ -n "$V1_DATA" ] && [ -f "$V1_DATA/evledger.db" ]; then
+  echo "Eksporterer konsistent DB-kopi og dekrypterede adgangsnøgler til $V2_DATA ..."
+  docker run --rm \
+    -v "$V1_DATA:/v1:ro" \
+    -v "$V2_DATA:/v2" \
+    "$V1_IMAGE" python3 - "$TS" <<'PY'
+import json, os, sqlite3, sys
+from cryptography.fernet import Fernet, InvalidToken
+
+ts = sys.argv[1]
+src_path = "/v1/evledger.db"
+bak_path = f"/v2/backups/v1-pre-migrate-{ts}.db"
+seed_path = "/v2/v1-seed.db"
+
+src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
+for dst_path in (bak_path, seed_path):
+    if os.path.exists(dst_path):
+        os.remove(dst_path)
+    dst = sqlite3.connect(dst_path)
+    src.backup(dst)
+    dst.close()
+    os.chmod(dst_path, 0o600)
+
+# Dekryptér secrets fra v1
+fernet = None
+key_path = "/v1/.secret_key"
+if os.path.exists(key_path):
+    with open(key_path, "rb") as f:
+        key = f.read().strip()
+    if key:
+        fernet = Fernet(key)
+
+def dec_str(val):
+    if not val:
+        return ""
+    if isinstance(val, str) and val.startswith("enc:v1:") and fernet is not None:
+        try:
+            return fernet.decrypt(val[7:].encode("ascii")).decode("utf-8")
+        except InvalidToken:
+            return ""
+    return val if isinstance(val, str) else ""
+
+def dec_dict(blob):
+    s = dec_str(blob)
+    if not s:
+        return {}
+    try:
+        parsed = json.loads(s)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+cur = src.cursor()
+settings = dict(cur.execute("SELECT key, value FROM settings").fetchall())
+ha_url = dec_str(settings.get("ha_url", ""))
+ha_token = dec_str(settings.get("ha_token", ""))
+
+chargers = {}
+for cid, cfg in cur.execute("SELECT id, COALESCE(config, '') FROM chargers").fetchall():
+    d = dec_dict(cfg)
+    if d:
+        chargers[cid] = d
+
+vehicles = {}
+try:
+    for vid, acfg in cur.execute("SELECT id, COALESCE(api_config, '') FROM vehicles").fetchall():
+        d = dec_dict(acfg)
+        if d:
+            vehicles[vid] = d
+except sqlite3.OperationalError:
+    pass
+
+src.close()
+
+out = {
+    "ha_url": ha_url,
+    "ha_token": ha_token,
+    "chargers": chargers,
+    "vehicles": vehicles,
+}
+sec_path = "/v2/secrets.json"
+with open(sec_path, "w", encoding="utf-8") as f:
+    json.dump(out, f, ensure_ascii=False, indent=2)
+os.chmod(sec_path, 0o600)
+print(f"V1-eksport ok: backup={bak_path} ha_url={'yes' if ha_url else 'no'} ha_token={'yes' if ha_token else 'no'} chargers={len(chargers)} vehicles={len(vehicles)}")
+PY
+  if [ $? -eq 0 ] && [ -f "$V2_DATA/v1-seed.db" ]; then
+    HAS_SEED=1
+  else
+    echo "ADVARSEL: Python-eksport fejlede — ruller tilbage til $V1_NAME"
+    [ "$V1_EXISTS" -eq 1 ] && docker start "$V1_NAME" >/dev/null || true
+    exit 1
+  fi
+
+  # Kopiér evt. bilfotos, tesla_fleet.key, tailscale og cache
+  [ -d "$V1_DATA/uploads" ] && cp -a "$V1_DATA/uploads/." "$V2_DATA/uploads/" 2>/dev/null || true
+  [ -f "$V1_DATA/tesla_fleet.key" ] && cp -a "$V1_DATA/tesla_fleet.key" "$V2_DATA/tesla_fleet.key" 2>/dev/null || true
+  [ -f "$V1_DATA/superchargers_cache.json" ] && cp -a "$V1_DATA/superchargers_cache.json" "$V2_DATA/superchargers_cache.json" 2>/dev/null || true
+  [ -d "$V1_DATA/tailscale" ] && cp -a "$V1_DATA/tailscale" "$V2_DATA/tailscale" 2>/dev/null || true
+fi
+
+# 4. Fjern evt. tidligere v2-container
+if docker inspect "$V2_NAME" >/dev/null 2>&1; then
+  docker stop -t 15 "$V2_NAME" >/dev/null || true
+  docker rm "$V2_NAME" >/dev/null || true
+fi
+
+run_v2() {
+  local import_env=()
+  if [ $# -gt 0 ]; then
+    import_env=("$@")
+  fi
+  docker run -d \
+    --name "$V2_NAME" \
+    --restart unless-stopped \
+    -p 8780:8782 \
+    -p 8782:8782 \
+    -p 8887:8889 \
+    -p 8889:8889 \
+    -e TZ=Europe/Copenhagen \
+    -e EVLEDGER_DATA_DIR=/data \
+    -e EVLEDGER_ADDR=:8782 \
+    -e EVLEDGER_OCPP_PORT=8889 \
+    ${import_env[@]+"${import_env[@]}"} \
+    -v "$V2_DATA:/data" \
+    evledger-v2:latest >/dev/null
+}
+
+wait_health() {
+  for i in $(seq 1 35); do
+    sleep 1
+    H="$(curl -sS -m 2 http://127.0.0.1:8780/api/health 2>/dev/null || true)"
+    if echo "$H" | grep -q '"status":"ok"'; then
+      echo "Health OK efter ${i}s: ${H:0:300}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+rollback() {
+  echo "FEJL: EV Ledger v2 svarede ikke sundt — ruller tilbage til $V1_NAME"
+  docker logs "$V2_NAME" 2>&1 | tail -n 20 || true
+  docker stop -t 10 "$V2_NAME" >/dev/null 2>&1 || true
+  docker rm "$V2_NAME" >/dev/null 2>&1 || true
+  if [ "$V1_EXISTS" -eq 1 ]; then
+    docker start "$V1_NAME" >/dev/null 2>&1 || true
+  fi
+  exit 1
+}
+
+# 5. Hvis vi har v1-seed og ingen eksisterende v2-DB: kør import og slå derefter dry_run fra
+if [ "$HAS_SEED" -eq 1 ] && [ ! -f "$V2_DATA/evledger-v2.db" ]; then
+  echo "Starter $V2_NAME til førstegangs-import fra v1-seed.db ..."
+  run_v2 -e EVLEDGER_IMPORT_V1=/data/v1-seed.db
+  wait_health || rollback
+
+  echo "Slår dry_run=0 til (live drift) og genstarter uden EVLEDGER_IMPORT_V1 ..."
+  docker stop -t 15 "$V2_NAME" >/dev/null || true
+  docker rm "$V2_NAME" >/dev/null || true
+
+  docker run --rm -v "$V2_DATA:/v2" "$V1_IMAGE" python3 - <<'PY'
+import sqlite3
+conn = sqlite3.connect("/v2/evledger-v2.db")
+conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('dry_run', '0')")
+conn.commit()
+c = conn.cursor()
+u = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+v = c.execute("SELECT COUNT(*) FROM vehicles").fetchone()[0]
+ch = c.execute("SELECT COUNT(*) FROM chargers").fetchone()[0]
+s = c.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+t = c.execute("SELECT COUNT(*) FROM trips").fetchone()[0]
+dr = c.execute("SELECT value FROM settings WHERE key='dry_run'").fetchone()[0]
+conn.close()
+print(f"V2 DB klar: users={u} vehicles={v} chargers={ch} sessions={s} trips={t} dry_run={dr}")
+PY
+  rm -f "$V2_DATA/v1-seed.db" "$V2_DATA/v1-seed.db-wal" "$V2_DATA/v1-seed.db-shm"
+fi
+
+# 6. Start endelig live evledger-v2 container
+echo "Starter endelig $V2_NAME (live på port 8780) ..."
+run_v2
+wait_health || rollback
+
+# 7. Slet den gamle v1 container (appdata beholdes som backup på disken)
+if [ "$V1_EXISTS" -eq 1 ]; then
+  echo "Sletter den gamle container $V1_NAME (data bevares som backup i $V1_DATA) ..."
+  docker rm "$V1_NAME" >/dev/null || true
+fi
+
+echo "Seneste log fra $V2_NAME:"
+docker logs "$V2_NAME" 2>&1 | tail -n 10
+echo "=== EV Ledger v2 migrering FÆRDIG OK $(date -Iseconds) ==="
+]]></INLINE>
+</FILE>
+<FILE Run="/bin/bash">
+<INLINE><![CDATA[
+cat > /tmp/evledger-v2-migrate-start.sh <<'S'
+#!/bin/bash
+exec 9> /tmp/evledger-v2-migrate.lock; flock -n 9 || exit 0
+sleep 3
+/usr/local/sbin/plugin remove evledger-v2-migrate.plg >/dev/null 2>&1
+rm -f /boot/config/plugins-removed/evledger-v2-migrate.plg
+bash /tmp/evledger-v2-migrate.sh 9>&-
+echo "SLUT kode $?"
+rm -f /tmp/evledger-v2-migrate.sh /tmp/evledger-v2-migrate-start.sh
+S
+chmod 700 /tmp/evledger-v2-migrate-start.sh
+nohup setsid /tmp/evledger-v2-migrate-start.sh > /var/log/evledger-v2-migrate.log 2>&1 < /dev/null &
+echo "EV Ledger v2 migrering er startet i baggrunden. Log: /var/log/evledger-v2-migrate.log"
+]]></INLINE>
+</FILE>
+</PLUGIN>
